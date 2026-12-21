@@ -9,13 +9,14 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "start": "node dist/src/index.js",
-    "dev": "tsx watch src/index.ts",
+    "start": "node --env-file-if-exists=.env dist/src/index.js",
+    "dev": "tsx watch --env-file-if-exists=.env src/index.ts",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "migrate": "tsx src/cli/migrate.ts",
     "user:add": "tsx src/cli/user-add.ts",
-    "sim": "tsx tools/sim-device.ts"
+    "sim": "tsx tools/sim-device.ts",
+    "broker": "tsx tools/dev-broker.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^11.1.6",
