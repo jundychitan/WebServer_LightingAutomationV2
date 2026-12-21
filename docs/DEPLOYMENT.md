@@ -1,0 +1,214 @@
+# Deploying the Lighting Automation Portal
+
+The installer `deploy/install.sh` sets up the portal as a systemd service on a Debian or Ubuntu server.
+Optionally it also sets up a Mosquitto broker for the relay controllers and an nginx reverse proxy.
+Running it again from a newer checkout upgrades the installation in place.
+
+## 1. Requirements
+
+* **OS:** Ubuntu 22.04 / 24.04 or Debian 11 / 12, on x86_64 or arm64 (armv7 is accepted but untested). Tested on Ubuntu
+  22.04 and 24.04. Debian uses the same packages and paths but was not tested.
+* **Resources:** a small VM or single-board computer is enough: one Node.js process and an SQLite file.
+* **Network during install/upgrade:** the apt mirror, `nodejs.org` (Node.js runtime), `registry.npmjs.org`
+  (packages) and `github.com` (prebuilt SQLite module; if unreachable it is compiled locally).
+* **Network in operation:** the portal must reach the MQTT broker. Browsers must reach the portal (port 80 with nginx,
+  otherwise 8080). The controllers must reach the broker (port 1883).
+* A **static IP address or DNS name** for the server, because each controller is configured with the broker address.
+* The server clock should be correct (NTP; enabled by default on Ubuntu/Debian). The portal broadcasts it to the controllers.
+
+## 2. Install
+
+Copy the repository to the server (for example `git clone`), then run the installer as root from the checkout.
+
+**A. All-in-one server** (portal + its own Mosquitto broker + nginx on port 80). Recommended for a new site:
+
+```bash
+git clone https://github.com/jundychitan/WebServer_LightingAutomationV2.git
+```
+```bash
+cd WebServer_LightingAutomationV2
+```
+```bash
+sudo ./deploy/install.sh --with-mosquitto --with-nginx --tz Asia/Manila
+```
+
+**B. Existing broker** (portal only, on port 8080):
+
+```bash
+sudo ./deploy/install.sh --mqtt-url mqtt://192.168.1.10:1883 --mqtt-user portal --mqtt-password 'secret' --tz Asia/Manila
+```
+
+At the end the installer prints the portal URL, the `admin` password, and (with `--with-mosquitto`) the MQTT login for
+the controllers. **The admin password is shown only once**, so note it and change it on the portal's Account page.
+Use `--admin-password` to choose it yourself.
+
+All options (`sudo ./deploy/install.sh --help`):
+
+| Option | |
+|---|---|
+| `--with-mosquitto` | Install Mosquitto with logins and topic ACLs (see §4) and connect the portal to it |
+| `--with-nginx` | Install nginx on port 80 in front of the portal. The portal then listens on 127.0.0.1 only. |
+| `--server-name NAME` | DNS name for nginx (needed for HTTPS) |
+| `--mqtt-url`, `--mqtt-user`, `--mqtt-password` | Use an existing broker |
+| `--tz ZONE` | Timezone of the server-time broadcast (e.g. `Asia/Manila`). Default: the server's timezone. |
+| `--port N` | Portal port (default 8080) |
+| `--admin-password PASS` | Password of the first `admin` user (min. 8 characters) |
+| `--node PATH` | Use an existing Node.js ≥ 20.6 instead of the private runtime |
+| `-y` | Don't ask for confirmation |
+
+### What gets installed where
+
+| Path | |
+|---|---|
+| `/opt/lighting-portal/app` | Application (built from the checkout). `app.prev` = previous version after an upgrade. |
+| `/opt/lighting-portal/node` | Private Node.js 22 runtime. The system's Node.js (if any) is not touched. |
+| `/etc/lighting-portal/portal.env` | **Configuration** (mode 640, root:lighting). See the README for all settings. |
+| `/etc/lighting-portal/credentials.txt` | Broker passwords created by `--with-mosquitto` (root only) |
+| `/var/lib/lighting-portal/portal.db` | **Database**: devices, users, relay history |
+| `/var/lib/lighting-portal/backups/` | Daily backups (newest 14) and pre-upgrade backups (newest 5) |
+| `lighting-portal.service` | The portal, running as system user `lighting`, sandboxed by systemd |
+| `lighting-portal-backup.timer` | Daily backup at 02:30 (± 30 min) |
+| `/usr/local/bin/lighting-portal` | Admin command (§6) |
+| `/etc/mosquitto/conf.d/lighting-portal.conf`, `lighting-portal.passwd`, `lighting-portal.acl` | With `--with-mosquitto` |
+| `/etc/nginx/sites-available/lighting-portal` | With `--with-nginx` |
+
+## 3. Connect the relay controllers
+
+On each controller's own web page (`http://<controller-ip>`, see the firmware README), open **Config**:
+
+* **MQTT:** broker host = the server's IP or DNS name, port `1883`. With `--with-mosquitto`, use user `relay` and
+  the password printed by the installer (also in `/etc/lighting-portal/credentials.txt`).
+* **Device ID:** must be unique per controller (the default `relay-XXXXXX` is).
+* **Device Name** becomes the **panel name** in the portal, and **Location** becomes the **diagram block**.
+* **Time:** leave the server time topic at `server_data/timeSync` (it must match `TIME_SYNC_TOPIC`).
+
+Save and reboot the controller. It appears on the portal dashboard within about 10 s.
+
+## 4. The Mosquitto broker (`--with-mosquitto`)
+
+* Anonymous access is off. There are two logins:
+  * `portal`: everything.
+  * `relay`: shared by all controllers. It may only *publish* `tele/#` and `stat/#`, and *receive* `cmnd/#` and
+    `server_data/#`. A controller (or anyone holding the controller login) therefore cannot switch relays.
+    Commands come only from the portal (or another login you grant `cmnd/#`).
+* Retained messages persist across broker restarts (Debian/Ubuntu default `persistence true`).
+* Add a login, e.g. for a monitoring tool:
+
+  ```bash
+  sudo mosquitto_passwd /etc/mosquitto/lighting-portal.passwd monitor
+  ```
+
+  then add a `user monitor` section with `topic read #` to `/etc/mosquitto/lighting-portal.acl`, and run
+  `sudo systemctl restart mosquitto`.
+* Plain MQTT on port 1883 is not encrypted. Keep controllers and the server on a trusted or segmented network, as
+  the firmware README also advises.
+
+## 5. HTTPS
+
+With `--with-nginx --server-name portal.example.com` (a DNS name pointing to the server):
+
+```bash
+sudo apt-get install -y certbot python3-certbot-nginx
+```
+```bash
+sudo certbot --nginx -d portal.example.com
+```
+
+Then set `COOKIE_SECURE=true` in `/etc/lighting-portal/portal.env`, and run `sudo systemctl restart lighting-portal`.
+Upgrades never overwrite the nginx site, so certbot's changes are kept.
+Without a public DNS name, use a certificate from your internal CA in the nginx site instead.
+
+If you use another reverse proxy, it must:
+* pass the original `Host` header *including the port*. The portal compares it with the browser's `Origin` and refuses mismatches (HTTP 403);
+* disable response buffering for `/api/stream` (live updates).
+
+## 6. Operation
+
+```bash
+sudo lighting-portal status          # service state and health ({"ok":true,"mqtt":true})
+```
+```bash
+sudo lighting-portal logs            # follow the log (journalctl -u lighting-portal -f)
+```
+```bash
+sudo lighting-portal config          # edit portal.env, then: sudo lighting-portal restart
+```
+```bash
+sudo lighting-portal backup          # backup now (safe while running)
+```
+```bash
+sudo lighting-portal user-add alice 'S3cure-pass' admin   # create a user, or reset a locked-out admin
+```
+```bash
+sudo lighting-portal version
+```
+
+**Firewall.** If `ufw` is active, the installer prints the ports to open: 80 (nginx) or 8080 (portal), and 1883
+(broker). Example: `sudo ufw allow 80/tcp`.
+
+### Restore a backup
+
+```bash
+sudo systemctl stop lighting-portal
+```
+```bash
+sudo rm -f /var/lib/lighting-portal/portal.db-wal /var/lib/lighting-portal/portal.db-shm
+```
+```bash
+sudo install -m 640 -o lighting -g lighting /var/lib/lighting-portal/backups/portal-YYYYMMDD-HHMMSS.db /var/lib/lighting-portal/portal.db
+```
+```bash
+sudo systemctl start lighting-portal
+```
+
+Copy backups off the server regularly (e.g. `rsync` of `/var/lib/lighting-portal/backups/`), since they are stored on the same disk.
+
+### Upgrade
+
+```bash
+cd WebServer_LightingAutomationV2 && git pull
+```
+```bash
+sudo ./deploy/install.sh -y
+```
+
+The new version is built while the old one keeps running. Then the service is stopped, the database is copied to
+`backups/pre-upgrade-*.db`, the new version is switched in, and the service is started. Downtime is a few seconds;
+database migrations run automatically at start. If the new version is not healthy within 30 s, the installer **rolls
+back** automatically: previous version, plus the database as it was before the upgrade. The failed build is kept in
+`/opt/lighting-portal/app.failed` for inspection. If the build itself fails, nothing is changed.
+`portal.env` is kept, and options such as `--mqtt-url` are ignored on upgrade: edit the file instead.
+`--update-node` also refreshes the Node.js runtime to the latest 22.x.
+
+### Uninstall
+
+```bash
+sudo ./deploy/uninstall.sh            # removes service and app; keeps database, backups, config, broker config
+```
+```bash
+sudo ./deploy/uninstall.sh --purge    # also deletes database, backups, config, the 'lighting' user and broker logins
+```
+
+Mosquitto and nginx packages are left installed. Re-running the installer after a plain uninstall picks up the kept
+config and database.
+
+## 7. Other Linux distributions (manual install)
+
+1. Install Node.js ≥ 20.6, and a C++ toolchain and Python 3 (only needed if no prebuilt SQLite module exists for the platform).
+2. Build in a checkout: `npm ci && npm run build && npm prune --omit=dev`, then copy `package.json`, `node_modules`,
+   `dist`, `migrations` and `public` to e.g. `/opt/lighting-portal/app`.
+3. Create a system user, a data directory it owns, and an env file from `.env.example` (`DB_PATH` in the data directory).
+4. Use `deploy/systemd/lighting-portal.service` as the unit: replace `@NODE@`, `@PREFIX@`, `@DATA_DIR@`,
+   `@CONF_DIR@` and `@USER@`.
+
+## 8. Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| "Broker disconnected" in the portal | `sudo lighting-portal logs` for MQTT errors. Check `MQTT_URL` and the login in `portal.env`. With the local broker: `systemctl status mosquitto`. |
+| A controller does not appear | On the controller, Config → MQTT status. On the server: `mosquitto_sub -h localhost -u portal -P '<password>' -v -t 'tele/#'` should show its heartbeat every 10 s. |
+| Controller shows "not authorized" | It needs user `relay` and the password from `credentials.txt`. |
+| Relay switches are greyed out | The device or its relay board is offline (see the panel's badge). |
+| Login works but actions fail with 403 | A proxy is changing the `Host` header (see §5). |
+| Live updates stop behind a proxy | Disable buffering for `/api/stream`. |
+| Controller clocks are wrong | Server clock/timezone (`timedatectl`), `TZ` in `portal.env`, and the controller's time topic. |

@@ -1,0 +1,15 @@
+# Installed by deploy/install.sh --with-mosquitto.
+# Add more users with: mosquitto_passwd /etc/mosquitto/lighting-portal.passwd <user>
+# then add a section here and run: systemctl restart mosquitto
+
+# The portal: reads device topics, sends commands and the server time.
+user portal
+topic readwrite #
+
+# The relay controllers (one shared login). Topics from the firmware README §5.
+# They can report and receive commands, but cannot send commands to any controller.
+user relay
+topic write tele/#
+topic write stat/#
+topic read cmnd/#
+topic read server_data/#

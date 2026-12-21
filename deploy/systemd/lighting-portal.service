@@ -1,0 +1,43 @@
+# Installed by deploy/install.sh (placeholders @...@ are filled in by the installer).
+[Unit]
+Description=Lighting Automation Portal
+Documentation=file://@PREFIX@/app/README.md
+After=network-online.target mosquitto.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+Group=@USER@
+WorkingDirectory=@PREFIX@/app
+EnvironmentFile=@CONF_DIR@/portal.env
+Environment=NODE_ENV=production
+ExecStart=@NODE@ @PREFIX@/app/dist/src/index.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+
+# Hardening: the portal only needs to write its database directory.
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=@DATA_DIR@
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

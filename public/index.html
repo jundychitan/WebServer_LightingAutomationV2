@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lighting Automation Portal</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <!-- Login -->
+  <section id="login-view" class="login" hidden>
+    <form id="login-form" class="card login-card" novalidate>
+      <h1>Lighting Automation Portal</h1>
+      <p class="muted">Sign in to monitor and switch lighting relays.</p>
+      <label for="login-user">Username</label>
+      <input id="login-user" name="username" autocomplete="username" required>
+      <label for="login-pass">Password</label>
+      <input id="login-pass" name="password" type="password" autocomplete="current-password" required>
+      <p id="login-error" class="error" role="alert"></p>
+      <button type="submit" class="btn primary">Sign in</button>
+    </form>
+  </section>
+
+  <!-- App -->
+  <div id="app-view" hidden>
+    <header class="topbar">
+      <div class="brand">Lighting Automation</div>
+      <nav aria-label="Main">
+        <ul class="tabs" role="list">
+          <li><a href="#dashboard" data-view="dashboard">Dashboard</a></li>
+          <li><a href="#history" data-view="history">History</a></li>
+          <li data-admin hidden><a href="#users" data-view="users">Users</a></li>
+          <li><a href="#account" data-view="account">Account</a></li>
+        </ul>
+      </nav>
+      <div class="topbar-right">
+        <span id="broker-status" class="pill" role="status" title="Portal connection to the MQTT broker">Broker…</span>
+        <span id="who" class="muted"></span>
+        <button id="logout" class="btn small">Log out</button>
+      </div>
+    </header>
+
+    <main id="main" tabindex="-1">
+      <!-- Dashboard -->
+      <section id="view-dashboard" data-view-panel="dashboard" aria-labelledby="dash-title">
+        <div class="toolbar">
+          <h1 id="dash-title">Single-line diagram</h1>
+          <div class="search">
+            <label for="search" class="visually-hidden">Search relays</label>
+            <input id="search" type="search" placeholder="Search relay, panel, location…  ( / )" autocomplete="off"
+                   aria-describedby="search-count">
+            <span id="search-count" class="muted" aria-live="polite"></span>
+          </div>
+          <div id="summary" class="summary muted" aria-live="polite"></div>
+        </div>
+        <div id="diagram" class="diagram"></div>
+        <p id="empty" class="empty" hidden>No devices enrolled yet. A controller appears here automatically when the
+          portal receives its first heartbeat or status message on MQTT.</p>
+      </section>
+
+      <!-- History -->
+      <section id="view-history" data-view-panel="history" aria-labelledby="hist-title" hidden>
+        <h1 id="hist-title">Relay history</h1>
+        <form id="history-form" class="filters card">
+          <div>
+            <label for="h-device">Panel</label>
+            <select id="h-device" name="device"><option value="">All panels</option></select>
+          </div>
+          <div>
+            <label for="h-relay">Relay #</label>
+            <input id="h-relay" name="relay" type="number" min="1" max="32" inputmode="numeric">
+          </div>
+          <div>
+            <label for="h-origin">Origin</label>
+            <select id="h-origin" name="origin">
+              <option value="">Any</option>
+              <option value="portal">Portal (web UI)</option>
+              <option value="device">Device</option>
+            </select>
+          </div>
+          <div>
+            <label for="h-from">From</label>
+            <input id="h-from" name="from" type="datetime-local">
+          </div>
+          <div>
+            <label for="h-to">To</label>
+            <input id="h-to" name="to" type="datetime-local">
+          </div>
+          <div class="check">
+            <input id="h-baseline" name="baseline" type="checkbox" value="1">
+            <label for="h-baseline">Include initial states</label>
+          </div>
+          <div class="filter-actions">
+            <button class="btn primary" type="submit">Apply</button>
+            <a id="h-csv" class="btn" href="/api/history.csv" download>Export CSV</a>
+          </div>
+        </form>
+        <div class="table-wrap">
+          <table class="data">
+            <caption class="visually-hidden">Relay state changes, newest first</caption>
+            <thead><tr>
+              <th scope="col">Time</th><th scope="col">Location</th><th scope="col">Panel</th>
+              <th scope="col">Relay</th><th scope="col">State</th><th scope="col">Origin</th><th scope="col">Detail</th>
+            </tr></thead>
+            <tbody id="history-body"></tbody>
+          </table>
+        </div>
+        <p id="history-empty" class="empty" hidden>No events match these filters.</p>
+        <button id="history-more" class="btn" hidden>Load older events</button>
+      </section>
+
+      <!-- Users -->
+      <section id="view-users" data-view-panel="users" aria-labelledby="users-title" hidden>
+        <h1 id="users-title">Users</h1>
+        <div class="table-wrap">
+          <table class="data">
+            <thead><tr><th scope="col">Username</th><th scope="col">Role</th><th scope="col">Created</th><th scope="col">Actions</th></tr></thead>
+            <tbody id="users-body"></tbody>
+          </table>
+        </div>
+        <form id="user-form" class="card form-grid">
+          <h2>Add user</h2>
+          <label for="u-name">Username</label>
+          <input id="u-name" name="username" required pattern="[A-Za-z0-9._\-]{3,32}" autocomplete="off">
+          <label for="u-pass">Initial password (min. 8)</label>
+          <input id="u-pass" name="password" type="password" required minlength="8" autocomplete="new-password">
+          <label for="u-role">Role</label>
+          <select id="u-role" name="role"><option value="user">User: view and switch</option><option value="admin">Admin: also delete devices, manage users</option></select>
+          <button class="btn primary" type="submit">Add user</button>
+        </form>
+      </section>
+
+      <!-- Account -->
+      <section id="view-account" data-view-panel="account" aria-labelledby="acct-title" hidden>
+        <h1 id="acct-title">Account</h1>
+        <form id="password-form" class="card form-grid">
+          <h2>Change password</h2>
+          <label for="p-cur">Current password</label>
+          <input id="p-cur" name="current" type="password" required autocomplete="current-password">
+          <label for="p-new">New password (min. 8)</label>
+          <input id="p-new" name="next" type="password" required minlength="8" autocomplete="new-password">
+          <label for="p-new2">Repeat new password</label>
+          <input id="p-new2" name="next2" type="password" required minlength="8" autocomplete="new-password">
+          <button class="btn primary" type="submit">Change password</button>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+
+  <dialog id="confirm" aria-labelledby="confirm-title">
+    <form method="dialog">
+      <h2 id="confirm-title"></h2>
+      <div id="confirm-body"></div>
+      <div class="dialog-actions">
+        <button value="cancel" class="btn">Cancel</button>
+        <button value="ok" class="btn danger" id="confirm-ok">Delete</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

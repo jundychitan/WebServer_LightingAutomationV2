@@ -1,0 +1,252 @@
+import type { DB } from './db/index.js';
+import type { Bus } from './bus.js';
+import type { DeviceRow, DeviceStore } from './devices.js';
+import type { HistoryStore, EventRow } from './history.js';
+import type { Logger } from './log.js';
+import {
+  installedRelays, maskBit, MAX_RELAYS, parseEvent, parseHeartbeat, parseLwt, parseRelayState, parseTopic,
+} from './protocol.js';
+
+/** An event message arriving this soon after the same state was seen on stat/heartbeat enriches that row. */
+export const SOURCE_UPGRADE_WINDOW_MS = 10_000;
+
+type Via = 'event' | 'stat' | 'heartbeat';
+
+interface Attribution {
+  origin: 'device' | 'portal';
+  userId: number | null;
+  username: string | null;
+  commandId: number | null;
+}
+
+interface CommandRow { id: number; user_id: number | null; username: string | null }
+
+/**
+ * Turns device MQTT messages into database state:
+ *  - enrolls a Device ID on its first valid status/telemetry message;
+ *  - tracks the last known state of every relay;
+ *  - writes one relay_events row per actual state change (no row when a message repeats the known state);
+ *  - attributes a change to the portal when it confirms a recent portal command.
+ */
+export class Ingestor {
+  constructor(
+    private db: DB,
+    private devices: DeviceStore,
+    private history: HistoryStore,
+    private bus: Bus,
+    private log: Logger,
+    private opts: { commandMatchWindowMs: number },
+    private now: () => number = Date.now,
+  ) {}
+
+  /** Entry point for every received MQTT message. Never throws. */
+  handle(topic: string, payload: Buffer | string, retained = false): void {
+    const t = parseTopic(topic);
+    if (!t) return;
+    const text = typeof payload === 'string' ? payload : payload.toString('utf8');
+    try {
+      const newEvents: number[] = [];
+      let device: DeviceRow | null = null;
+      this.db.transaction(() => {
+        const now = this.now();
+        switch (t.kind) {
+          case 'heartbeat': {
+            const hb = parseHeartbeat(text);
+            if (!hb) return this.invalid(topic, text, 'heartbeat is not valid JSON with a numeric "relays" mask');
+            if (hb.id && hb.id !== t.deviceId) {
+              this.log.warn({ topic, payloadId: hb.id }, 'heartbeat "id" differs from the topic; using the topic');
+            }
+            device = this.ensureDevice(t.deviceId, now, !retained);
+            if (!device) return;
+            const live = !retained;
+            this.db.prepare(`UPDATE devices SET
+                name = COALESCE(?, name), location = COALESCE(?, location), mac = COALESCE(?, mac),
+                fw = COALESCE(?, fw), ip = COALESCE(?, ip), rssi = ?, uptime_s = ?, device_time = ?,
+                modules_online = ?, modules_enabled = ?, ap_active = ?,
+                last_heartbeat_at = CASE WHEN ? THEN ? ELSE last_heartbeat_at END
+              WHERE id = ?`).run(
+              hb.name ?? null, hb.location ?? null, hb.mac ?? null, hb.fw ?? null, hb.ip ?? null,
+              hb.rssi ?? null, hb.uptime ?? null, hb.time ?? null,
+              hb.modules ? JSON.stringify(hb.modules) : null, hb.modEn ? JSON.stringify(hb.modEn) : null,
+              hb.ap === undefined ? null : hb.ap ? 1 : 0, live ? 1 : 0, now, device.id,
+            );
+            if (hb.names) {
+              const upd = this.db.prepare('UPDATE relays SET name = ? WHERE device_pk = ? AND relay_no = ?');
+              hb.names.forEach((n, i) => upd.run(n, device!.id, i + 1));
+            }
+            device = this.devices.getRow(device.id)!;
+            for (const n of installedRelays(hb.modEn)) {
+              const id = this.applyState(device, n, maskBit(hb.relays, n), 'heartbeat', now);
+              if (id) newEvents.push(id);
+            }
+            break;
+          }
+          case 'lwt': {
+            if (!text.length) return; // retained clear
+            const v = parseLwt(text);
+            if (!v) return this.invalid(topic, text, 'LWT must be Online or Offline');
+            // "Offline" is sent by the broker on the device's behalf, so it is not a sign of life.
+            device = this.ensureDevice(t.deviceId, now, !retained && v === 'Online', v === 'Offline');
+            if (!device) return;
+            this.db.prepare('UPDATE devices SET lwt = ?, lwt_at = ? WHERE id = ?').run(v, now, device.id);
+            if (v === 'Offline') this.log.info({ deviceId: t.deviceId, retained }, 'device reported Offline (LWT)');
+            break;
+          }
+          case 'relay': {
+            const on = parseRelayState(text);
+            if (on === null) {
+              // An empty retained payload is a broker-side clear (the portal does this on delete).
+              if (text.length) this.invalid(topic, text, 'relay state must be ON or OFF');
+              return;
+            }
+            device = this.ensureDevice(t.deviceId, now, !retained);
+            if (!device) return;
+            const id = this.applyState(device, t.relayNo, on, 'stat', now);
+            if (id) newEvents.push(id);
+            break;
+          }
+          case 'event': {
+            const ev = parseEvent(text);
+            if (!ev) return this.invalid(topic, text, 'event must have "relay" 1-32 and "state" ON|OFF');
+            device = this.ensureDevice(t.deviceId, now, !retained);
+            if (!device) return;
+            if (ev.name !== undefined) {
+              this.db.prepare('UPDATE relays SET name = ? WHERE device_pk = ? AND relay_no = ?')
+                .run(ev.name, device.id, ev.relay);
+            }
+            const id = this.applyState(device, ev.relay, ev.state === 'ON', 'event', now, ev.source ?? null, ev.time ?? null);
+            if (id) newEvents.push(id);
+            break;
+          }
+        }
+      })();
+      const d = device as DeviceRow | null;
+      if (d) {
+        const dto = this.devices.get(d.id);
+        if (dto) this.bus.emit({ type: 'device', device: dto });
+        for (const id of newEvents) this.bus.emit({ type: 'relay-event', event: this.history.get(id) });
+      }
+    } catch (err) {
+      this.log.error({ err, topic }, 'failed to process MQTT message');
+    }
+  }
+
+  private invalid(topic: string, payload: string, why: string): void {
+    this.log.warn({ topic, payload: payload.slice(0, 200) }, `ignored invalid message: ${why}`);
+  }
+
+  /**
+   * Returns the device row, enrolling it if needed. `live` = a non-retained message from the device
+   * itself. A device deleted in the portal is re-enrolled only by a live message: a stale retained
+   * message alone must not bring it back.
+   */
+  private ensureDevice(deviceId: string, now: number, live: boolean, brokerOffline = false): DeviceRow | null {
+    const row = this.devices.getRowByDeviceId(deviceId);
+    if (!row) {
+      const res = this.db
+        .prepare('INSERT INTO devices (device_id, enrolled_at, last_seen_at) VALUES (?, ?, ?)')
+        .run(deviceId, now, live ? now : null);
+      const pk = Number(res.lastInsertRowid);
+      const ins = this.db.prepare('INSERT INTO relays (device_pk, relay_no) VALUES (?, ?)');
+      for (let n = 1; n <= MAX_RELAYS; n++) ins.run(pk, n);
+      this.log.info({ deviceId }, 'device enrolled');
+      return this.devices.getRow(pk)!;
+    }
+    if (row.deleted_at !== null) {
+      if (!live || brokerOffline) return null;
+      this.db.prepare('UPDATE devices SET deleted_at = NULL, last_seen_at = ? WHERE id = ?').run(now, row.id);
+      this.log.info({ deviceId }, 'deleted device reported again: re-enrolled');
+      return this.devices.getRow(row.id)!;
+    }
+    if (live) {
+      this.db.prepare('UPDATE devices SET last_seen_at = ? WHERE id = ?').run(now, row.id);
+      row.last_seen_at = now;
+    }
+    return row;
+  }
+
+  private findCommand(devicePk: number, relayNo: number, state: number, now: number): CommandRow | undefined {
+    return this.db.prepare(`SELECT id, user_id, username FROM commands
+        WHERE device_pk = ? AND relay_no = ? AND requested_state = ? AND matched_event_id IS NULL AND sent_at >= ?
+        ORDER BY sent_at DESC LIMIT 1`)
+      .get(devicePk, relayNo, state, now - this.opts.commandMatchWindowMs) as CommandRow | undefined;
+  }
+
+  /**
+   * The firmware reports changes from portal commands with source "mqtt" (they arrive over MQTT).
+   * stat/heartbeat carry no source at all. Either way, a matching recent portal command means the
+   * change came from the portal. Any other firmware source (web, schedule, ...) is a device action.
+   */
+  private attribute(devicePk: number, relayNo: number, state: number, source: string | null, now: number): Attribution {
+    if (source === null || source === 'mqtt') {
+      const cmd = this.findCommand(devicePk, relayNo, state, now);
+      if (cmd) return { origin: 'portal', userId: cmd.user_id, username: cmd.username, commandId: cmd.id };
+    }
+    return { origin: 'device', userId: null, username: null, commandId: null };
+  }
+
+  /** Records a relay state observation. Returns the id of a new history row, or null. */
+  private applyState(
+    device: DeviceRow, relayNo: number, on: boolean, via: Via, now: number,
+    source: string | null = null, deviceTime: string | null = null,
+  ): number | null {
+    const state = on ? 1 : 0;
+    const relay = this.db.prepare('SELECT name, state FROM relays WHERE device_pk = ? AND relay_no = ?')
+      .get(device.id, relayNo) as { name: string; state: number | null };
+
+    if (relay.state === state) {
+      if (via === 'event') this.enrichFromEvent(device.id, relayNo, state, source, deviceTime, now);
+      return null; // no change: not recorded again
+    }
+
+    // First time this relay's state is learnt from stat/heartbeat: an initial-state (baseline) row.
+    // An event message is always an actual change.
+    const baseline = relay.state === null && via !== 'event';
+    const a = baseline
+      ? { origin: 'device' as const, userId: null, username: null, commandId: null }
+      : this.attribute(device.id, relayNo, state, source, now);
+
+    this.db.prepare('UPDATE relays SET state = ?, state_changed_at = ? WHERE device_pk = ? AND relay_no = ?')
+      .run(state, now, device.id, relayNo);
+    const res = this.db.prepare(`INSERT INTO relay_events
+        (device_pk, relay_no, state, occurred_at, origin, device_source, detected_via, is_baseline, device_time,
+         user_id, username, relay_name, device_name, location)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(device.id, relayNo, state, now, a.origin, source, via, baseline ? 1 : 0, deviceTime,
+        a.userId, a.username, relay.name, device.name, device.location);
+    const eventId = Number(res.lastInsertRowid);
+    if (a.commandId) this.db.prepare('UPDATE commands SET matched_event_id = ? WHERE id = ?').run(eventId, a.commandId);
+    this.log.info({ deviceId: device.device_id, relay: relayNo, state: on ? 'ON' : 'OFF', origin: a.origin, source, via, baseline },
+      baseline ? 'relay initial state' : 'relay state changed');
+    return eventId;
+  }
+
+  /**
+   * The firmware publishes stat/<id>/relay/<n> just before stat/<id>/event, and a heartbeat may also
+   * show the change first. The event message then carries the source the earlier row lacked: add it
+   * to that row instead of recording the change twice.
+   */
+  private enrichFromEvent(devicePk: number, relayNo: number, state: number, source: string | null,
+    deviceTime: string | null, now: number): void {
+    const last = this.db.prepare(`SELECT * FROM relay_events WHERE device_pk = ? AND relay_no = ?
+        ORDER BY id DESC LIMIT 1`).get(devicePk, relayNo) as EventRow | undefined;
+    if (!last || last.state !== state || last.device_source !== null || last.detected_via === 'event') return;
+    if (now - last.occurred_at > SOURCE_UPGRADE_WINDOW_MS) return;
+
+    let { origin, user_id: userId, username } = last;
+    if (source !== null && source !== 'mqtt' && origin === 'portal') {
+      // Not the portal after all (e.g. a schedule fired at the same moment): release the command.
+      this.db.prepare('UPDATE commands SET matched_event_id = NULL WHERE matched_event_id = ?').run(last.id);
+      origin = 'device'; userId = null; username = null;
+    } else if (origin === 'device' && (source === null || source === 'mqtt')) {
+      const cmd = this.findCommand(devicePk, relayNo, state, now);
+      if (cmd) {
+        this.db.prepare('UPDATE commands SET matched_event_id = ? WHERE id = ?').run(last.id, cmd.id);
+        origin = 'portal'; userId = cmd.user_id; username = cmd.username;
+      }
+    }
+    this.db.prepare(`UPDATE relay_events SET device_source = ?, device_time = COALESCE(?, device_time),
+        is_baseline = 0, origin = ?, user_id = ?, username = ? WHERE id = ?`)
+      .run(source, deviceTime, origin, userId, username, last.id);
+  }
+}
