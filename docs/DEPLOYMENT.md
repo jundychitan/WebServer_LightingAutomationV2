@@ -32,11 +32,19 @@ cd WebServer_LightingAutomationV2
 sudo ./deploy/install.sh --with-mosquitto --with-nginx --tz Asia/Manila
 ```
 
-**B. Existing broker** (portal only, on port 8080):
+**B. A Mosquitto (or other MQTT) broker is already running**, on this server or elsewhere. Do **not** use
+`--with-mosquitto`; the installer refuses it when it finds a broker, because a second listener on port 1883 would stop
+the existing broker from starting. First give the portal a login on the broker (§4a), then:
 
 ```bash
-sudo ./deploy/install.sh --mqtt-url mqtt://192.168.1.10:1883 --mqtt-user portal --mqtt-password 'secret' --tz Asia/Manila
+sudo ./deploy/install.sh --with-nginx --mqtt-url mqtt://127.0.0.1:1883 --mqtt-user lighting-portal --mqtt-password 'secret' --tz Asia/Manila
 ```
+
+Use the broker's address instead of `127.0.0.1` if it runs on another machine. Leave out `--mqtt-user` and
+`--mqtt-password` if the broker allows anonymous clients. Leave out `--with-nginx` to serve the portal on port 8080 directly.
+
+After starting, the installer checks that the portal connected to the broker. If it could not, it prints the broker's
+reason (e.g. `Connection refused: Not authorized`); the installation itself is kept, so fix `portal.env` and restart.
 
 At the end the installer prints the portal URL, the `admin` password, and (with `--with-mosquitto`) the MQTT login for
 the controllers. **The admin password is shown only once**, so note it and change it on the portal's Account page.
@@ -46,15 +54,40 @@ All options (`sudo ./deploy/install.sh --help`):
 
 | Option | |
 |---|---|
-| `--with-mosquitto` | Install Mosquitto with logins and topic ACLs (see §4) and connect the portal to it |
-| `--with-nginx` | Install nginx on port 80 in front of the portal. The portal then listens on 127.0.0.1 only. |
-| `--server-name NAME` | DNS name for nginx (needed for HTTPS) |
-| `--mqtt-url`, `--mqtt-user`, `--mqtt-password` | Use an existing broker |
+| `--with-mosquitto` | Install Mosquitto with logins and topic ACLs (§4) and connect the portal to it. **Only on a server without an MQTT broker:** refused if Mosquitto is installed or port 1883/8883 is in use. |
+| `--with-nginx` | Put nginx in front of the portal (port 80, or `--http-port`). The portal then listens on 127.0.0.1 only. See §2a if port 80 is taken. |
+| `--http-port N` | Port nginx listens on for the portal (default 80) |
+| `--server-name NAME` | DNS name of the portal for nginx. Needed for HTTPS, and for sharing a port with sites an existing nginx already serves. |
+| `--mqtt-url`, `--mqtt-user`, `--mqtt-password` | Use an existing broker (§4a) |
 | `--tz ZONE` | Timezone of the server-time broadcast (e.g. `Asia/Manila`). Default: the server's timezone. |
-| `--port N` | Portal port (default 8080) |
+| `--port N` | The portal's own port (default 8080): what browsers use without nginx, and nginx's internal target with it |
 | `--admin-password PASS` | Password of the first `admin` user (min. 8 characters) |
 | `--node PATH` | Use an existing Node.js ≥ 20.6 instead of the private runtime |
 | `-y` | Don't ask for confirmation |
+
+### 2a. Choosing ports (port 80 already in use)
+
+The installer checks every port it needs **before changing anything**. If a port is taken, it stops and names the
+program using it. It never stops, reconfigures or replaces another web server, and it only *adds* a site to an nginx
+that was already installed. nginx's stock welcome site is disabled only when this installation installed nginx.
+
+| Situation | Use |
+|---|---|
+| Port 80 is free | `--with-nginx`: the portal is at `http://<server>/` |
+| Port 80 is taken by another web server (Apache, another app, …) | `--with-nginx --http-port 8081`: the portal is at `http://<server>:8081/` |
+| Port 80 is served by an **nginx already on this server** | Either `--with-nginx --server-name portal.example.com` (shares port 80 by name; that name must resolve to this server), or `--with-nginx --http-port 8081` |
+| No proxy wanted | Leave out `--with-nginx`: the portal is at `http://<server>:8080/` (or `--port N`) |
+
+For example, with port 80 used by another website and a Mosquitto broker already running:
+
+```bash
+sudo ./deploy/install.sh --with-nginx --http-port 8081 --mqtt-url mqtt://127.0.0.1:1883 --mqtt-user lighting-portal --mqtt-password 'secret' --tz Asia/Manila
+```
+
+`--port` must also be free (8080 by default). To list what is using the ports: `sudo ss -ltnp`.
+To change ports later, edit `listen` in `/etc/nginx/sites-available/lighting-portal` (then `sudo systemctl reload nginx`),
+or `PORT` in `portal.env` (then also the `proxy_pass` port in the nginx site, and restart both). Re-running the installer
+never overwrites the nginx site, so certbot's HTTPS changes are kept.
 
 ### What gets installed where
 
@@ -103,6 +136,69 @@ Save and reboot the controller. It appears on the portal dashboard within about 
 * Plain MQTT on port 1883 is not encrypted. Keep controllers and the server on a trusted or segmented network, as
   the firmware README also advises.
 
+## 4a. Using an existing Mosquitto broker
+
+The controllers already connect to this broker, so **nothing changes on the controllers**: they keep their broker
+address and login. The portal only needs its own login (if the broker requires logins) and permission for its topics
+(if the broker uses an ACL file).
+
+1. **Find the broker's configuration**:
+
+   ```bash
+   grep -rE '^(listener|allow_anonymous|password_file|acl_file)' /etc/mosquitto/
+   ```
+
+   * `allow_anonymous true` and no `password_file`: no login is needed. Skip steps 2 and 3.
+   * `listener 1883` (all addresses) or `listener 1883 127.0.0.1`: the portal on the same server uses `mqtt://127.0.0.1:1883`.
+     A listener bound to one LAN address needs that address instead.
+
+2. **Create a login for the portal** in the broker's password file (the `password_file` path from step 1). It asks
+   for the password:
+
+   ```bash
+   sudo mosquitto_passwd /etc/mosquitto/YOUR.passwd lighting-portal
+   ```
+
+3. **If there is an `acl_file`**, add this section to it. Without it, Mosquitto silently drops the portal's commands:
+
+   ```
+   # Lighting Automation Portal
+   user lighting-portal
+   topic read tele/#
+   topic read stat/#
+   topic write cmnd/#
+   topic write server_data/timeSync
+   topic write tele/+/LWT
+   topic write stat/+/relay/+
+   ```
+
+   | Line | Why |
+   |---|---|
+   | `read tele/#`, `read stat/#` | Heartbeats, LWT, relay states and events from the controllers |
+   | `write cmnd/#` | Switching relays (`cmnd/<id>/relay/<n>`) and Refresh (`cmnd/<id>/state`) |
+   | `write server_data/timeSync` | Server time broadcast (use your `TIME_SYNC_TOPIC` if you changed it) |
+   | `write tele/+/LWT`, `write stat/+/relay/+` | Clearing a deleted device's retained messages. Without these, deleting still works, but the old retained messages stay on the broker. |
+
+4. **Apply the changes without disconnecting anyone.** A reload re-reads the password and ACL files, and connected
+   controllers and clients stay connected:
+
+   ```bash
+   sudo systemctl reload mosquitto
+   ```
+
+5. **Install the portal** with `--mqtt-url`, `--mqtt-user lighting-portal` and `--mqtt-password` (§2 B). The installer
+   reports `connected to the MQTT broker` when this works.
+
+Notes:
+
+* **Server time:** the portal broadcasts the server time on `server_data/timeSync`. If another system already
+  publishes the controllers' time on that topic, keep only one source. To turn the portal's broadcast off, set
+  `TIME_SYNC_TOPIC=` (empty) in `portal.env` and restart.
+* **TLS listener (port 8883):** use `--mqtt-url mqtts://<broker-name>:8883`. The broker's certificate must be trusted
+  by the server. For a private CA, add `NODE_EXTRA_CA_CERTS=/path/to/ca.crt` to `portal.env`. Not tested.
+* **Anyone with `cmnd/#` write access can switch relays** without going through the portal, and such changes are recorded
+  as device-side (source `mqtt`). If your ACL gives other clients `readwrite #`, consider narrowing it.
+
 ## 5. HTTPS
 
 With `--with-nginx --server-name portal.example.com` (a DNS name pointing to the server):
@@ -113,6 +209,10 @@ sudo apt-get install -y certbot python3-certbot-nginx
 ```bash
 sudo certbot --nginx -d portal.example.com
 ```
+
+certbot's usual check needs port 80 on this server to reach nginx. That works when nginx owns port 80, including when it
+is shared with `--server-name`. If another web server owns port 80, either obtain the certificate through that server or
+with certbot's DNS challenge, and add `listen 8443 ssl;` and the certificate lines to the portal's nginx site yourself.
 
 Then set `COOKIE_SECURE=true` in `/etc/lighting-portal/portal.env`, and run `sudo systemctl restart lighting-portal`.
 Upgrades never overwrite the nginx site, so certbot's changes are kept.
@@ -205,6 +305,10 @@ config and database.
 
 | Symptom | Check |
 |---|---|
+| "port N is already in use by '…'" | Intended: pick a free port with `--http-port` (nginx) or `--port` (portal), see §2a |
+| "the existing nginx already serves port 80" | Use `--server-name <portal-dns-name>` or `--http-port N` (§2a) |
+| `--with-mosquitto` refused: "an MQTT broker already exists" | Intended: use the existing broker (§4a) |
+| Portal connected, but switching does nothing and the switch says "no confirmation" | The broker's ACL is dropping the portal's commands: add the §4a section and `systemctl reload mosquitto` |
 | "Broker disconnected" in the portal | `sudo lighting-portal logs` for MQTT errors. Check `MQTT_URL` and the login in `portal.env`. With the local broker: `systemctl status mosquitto`. |
 | A controller does not appear | On the controller, Config → MQTT status. On the server: `mosquitto_sub -h localhost -u portal -P '<password>' -v -t 'tele/#'` should show its heartbeat every 10 s. |
 | Controller shows "not authorized" | It needs user `relay` and the password from `credentials.txt`. |
