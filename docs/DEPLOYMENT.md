@@ -55,14 +55,39 @@ All options (`sudo ./deploy/install.sh --help`):
 | Option | |
 |---|---|
 | `--with-mosquitto` | Install Mosquitto with logins and topic ACLs (§4) and connect the portal to it. **Only on a server without an MQTT broker:** refused if Mosquitto is installed or port 1883/8883 is in use. |
-| `--with-nginx` | Install nginx on port 80 in front of the portal. The portal then listens on 127.0.0.1 only. |
-| `--server-name NAME` | DNS name for nginx (needed for HTTPS) |
+| `--with-nginx` | Put nginx in front of the portal (port 80, or `--http-port`). The portal then listens on 127.0.0.1 only. See §2a if port 80 is taken. |
+| `--http-port N` | Port nginx listens on for the portal (default 80) |
+| `--server-name NAME` | DNS name of the portal for nginx. Needed for HTTPS, and for sharing a port with sites an existing nginx already serves. |
 | `--mqtt-url`, `--mqtt-user`, `--mqtt-password` | Use an existing broker (§4a) |
 | `--tz ZONE` | Timezone of the server-time broadcast (e.g. `Asia/Manila`). Default: the server's timezone. |
-| `--port N` | Portal port (default 8080) |
+| `--port N` | The portal's own port (default 8080): what browsers use without nginx, and nginx's internal target with it |
 | `--admin-password PASS` | Password of the first `admin` user (min. 8 characters) |
 | `--node PATH` | Use an existing Node.js ≥ 20.6 instead of the private runtime |
 | `-y` | Don't ask for confirmation |
+
+### 2a. Choosing ports (port 80 already in use)
+
+The installer checks every port it needs **before changing anything**. If a port is taken, it stops and names the
+program using it. It never stops, reconfigures or replaces another web server, and it only *adds* a site to an nginx
+that was already installed. nginx's stock welcome site is disabled only when this installation installed nginx.
+
+| Situation | Use |
+|---|---|
+| Port 80 is free | `--with-nginx`: the portal is at `http://<server>/` |
+| Port 80 is taken by another web server (Apache, another app, …) | `--with-nginx --http-port 8081`: the portal is at `http://<server>:8081/` |
+| Port 80 is served by an **nginx already on this server** | Either `--with-nginx --server-name portal.example.com` (shares port 80 by name; that name must resolve to this server), or `--with-nginx --http-port 8081` |
+| No proxy wanted | Leave out `--with-nginx`: the portal is at `http://<server>:8080/` (or `--port N`) |
+
+For example, with port 80 used by another website and a Mosquitto broker already running:
+
+```bash
+sudo ./deploy/install.sh --with-nginx --http-port 8081 --mqtt-url mqtt://127.0.0.1:1883 --mqtt-user lighting-portal --mqtt-password 'secret' --tz Asia/Manila
+```
+
+`--port` must also be free (8080 by default). To list what is using the ports: `sudo ss -ltnp`.
+To change ports later, edit `listen` in `/etc/nginx/sites-available/lighting-portal` (then `sudo systemctl reload nginx`),
+or `PORT` in `portal.env` (then also the `proxy_pass` port in the nginx site, and restart both). Re-running the installer
+never overwrites the nginx site, so certbot's HTTPS changes are kept.
 
 ### What gets installed where
 
@@ -185,6 +210,10 @@ sudo apt-get install -y certbot python3-certbot-nginx
 sudo certbot --nginx -d portal.example.com
 ```
 
+certbot's usual check needs port 80 on this server to reach nginx. That works when nginx owns port 80, including when it
+is shared with `--server-name`. If another web server owns port 80, either obtain the certificate through that server or
+with certbot's DNS challenge, and add `listen 8443 ssl;` and the certificate lines to the portal's nginx site yourself.
+
 Then set `COOKIE_SECURE=true` in `/etc/lighting-portal/portal.env`, and run `sudo systemctl restart lighting-portal`.
 Upgrades never overwrite the nginx site, so certbot's changes are kept.
 Without a public DNS name, use a certificate from your internal CA in the nginx site instead.
@@ -276,6 +305,8 @@ config and database.
 
 | Symptom | Check |
 |---|---|
+| "port N is already in use by '…'" | Intended: pick a free port with `--http-port` (nginx) or `--port` (portal), see §2a |
+| "the existing nginx already serves port 80" | Use `--server-name <portal-dns-name>` or `--http-port N` (§2a) |
 | `--with-mosquitto` refused: "an MQTT broker already exists" | Intended: use the existing broker (§4a) |
 | Portal connected, but switching does nothing and the switch says "no confirmation" | The broker's ACL is dropping the portal's commands: add the §4a section and `systemctl reload mosquitto` |
 | "Broker disconnected" in the portal | `sudo lighting-portal logs` for MQTT errors. Check `MQTT_URL` and the login in `portal.env`. With the local broker: `systemctl status mosquitto`. |

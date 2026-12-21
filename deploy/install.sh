@@ -15,6 +15,7 @@ DATA_DIR=/var/lib/lighting-portal
 SERVICE=lighting-portal
 SERVICE_USER=lighting
 PORT=8080
+HTTP_PORT=80
 NODE_MAJOR=22
 MQTT_URL=""
 MQTT_USERNAME=""
@@ -44,8 +45,13 @@ Usage: sudo $0 [options]
                            (sets the portal's MQTT settings; prints the login for the controllers).
                            Only for a server WITHOUT a broker: refused if Mosquitto is installed or
                            port 1883/8883 is in use. Use --mqtt-url for an existing broker.
-  --with-nginx             Install nginx as reverse proxy on port 80 (portal then listens on 127.0.0.1)
-  --server-name NAME       nginx server_name (DNS name of the portal; default: any)
+  --port N                 (above) is the portal's own port: what browsers use without nginx,
+                           and nginx's internal target with --with-nginx
+  --with-nginx             Install nginx as reverse proxy (portal then listens on 127.0.0.1 only)
+  --http-port N            Port nginx listens on for the portal (default 80). Use another port when
+                           port 80 is taken by another web server.
+  --server-name NAME       nginx server_name (DNS name of the portal; default: any). Lets the portal
+                           share a port with sites an existing nginx already serves.
   --tz ZONE                Timezone for the server-time broadcast, e.g. Asia/Manila (default: system)
   --admin-password PASS    Password for the first 'admin' user (default: random, printed at the end)
   --node PATH              Use this Node.js (>= 20.6) instead of installing a private Node $NODE_MAJOR
@@ -61,6 +67,7 @@ EOF
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --port) PORT="$2"; shift 2 ;;
+    --http-port) HTTP_PORT="$2"; shift 2 ;;
     --mqtt-url) MQTT_URL="$2"; shift 2 ;;
     --mqtt-user) MQTT_USERNAME="$2"; shift 2 ;;
     --mqtt-password) MQTT_PASSWORD="$2"; shift 2 ;;
@@ -109,6 +116,8 @@ valid_safe() { [[ "$1" =~ ^[A-Za-z0-9._:/@%+=,-]*$ ]]; }
   || die "run this script from a checkout of the portal repository (deploy/install.sh)"
 command -v apt-get >/dev/null || die "this installer supports Debian/Ubuntu (apt). See docs/DEPLOYMENT.md for manual steps."
 [[ "$PORT" =~ ^[0-9]+$ ]] && (( PORT >= 1 && PORT <= 65535 )) || die "--port must be 1-65535"
+[[ "$HTTP_PORT" =~ ^[0-9]+$ ]] && (( HTTP_PORT >= 1 && HTTP_PORT <= 65535 )) || die "--http-port must be 1-65535"
+(( WITH_NGINX )) && (( HTTP_PORT == PORT )) && die "--http-port and --port must differ (nginx forwards from one to the other)"
 for v in "$MQTT_URL" "$MQTT_USERNAME" "$MQTT_PASSWORD" "$ADMIN_PASSWORD" "$TZ_SET" "$SERVER_NAME"; do
   valid_safe "$v" || die "option values may only contain letters, digits and . _ : / @ % + = , - (got '$v')"
 done
@@ -138,6 +147,35 @@ if (( WITH_MOSQUITTO )) && [[ ! -f /etc/mosquitto/conf.d/lighting-portal.conf ]]
   fi
 fi
 
+# Ports: refuse before changing anything, naming the program that already uses the port.
+command -v ss >/dev/null || warn "'ss' (package iproute2) is missing: ports cannot be checked before installing"
+port_owner() {   # prints the process name listening on TCP port $1, or nothing
+  local line
+  line="$(ss -Hltnp "sport = :$1" 2>/dev/null | head -1 || true)"
+  [[ -z "$line" ]] && return 0
+  grep -oP 'users:\(\("\K[^"]+' <<<"$line" || echo "an unknown program"
+}
+NGINX_SITE=/etc/nginx/sites-enabled/lighting-portal
+NGINX_PREINSTALLED=0
+grep -q 'ok installed' <<<"$(dpkg-query -W -f='${Status}' nginx 2>/dev/null || true)" && NGINX_PREINSTALLED=1
+if [[ ! -f /etc/lighting-portal/portal.env ]]; then   # first install (an upgrade's port is the running portal's)
+  OWNER="$(port_owner "$PORT")"
+  [[ -n "$OWNER" ]] && die "port $PORT is already in use by '$OWNER'. Choose a free port for the portal with --port N."
+fi
+if (( WITH_NGINX )) && [[ ! -e "$NGINX_SITE" ]]; then
+  OWNER="$(port_owner "$HTTP_PORT")"
+  if [[ -n "$OWNER" && "$OWNER" != nginx ]]; then
+    die "port $HTTP_PORT is already in use by '$OWNER', so nginx cannot listen on it.
+       Choose a free port with --http-port N (e.g. --http-port 8081),
+       or leave out --with-nginx and open the portal directly on --port $PORT."
+  fi
+  if [[ "$OWNER" == nginx && "$SERVER_NAME" == "_" ]]; then
+    die "the existing nginx already serves port $HTTP_PORT; the portal would compete with its sites.
+       Either add the portal there as its own site with --server-name <dns-name-of-the-portal>,
+       or use a free port with --http-port N (e.g. --http-port 8081)."
+  fi
+fi
+
 FIRST_INSTALL=1
 [[ -f "$CONF_DIR/portal.env" ]] && FIRST_INSTALL=0
 
@@ -149,7 +187,7 @@ fi
 info "source:  $SRC_DIR ($(git -c safe.directory="$SRC_DIR" -C "$SRC_DIR" describe --always --dirty 2>/dev/null || echo 'not a git checkout'))"
 info "app:     $PREFIX   data: $DATA_DIR   config: $CONF_DIR"
 (( WITH_MOSQUITTO )) && info "broker:  local Mosquitto with logins and ACLs"
-(( WITH_NGINX )) && info "proxy:   nginx on port 80 (server_name $SERVER_NAME)"
+(( WITH_NGINX )) && info "proxy:   nginx on port $HTTP_PORT (server_name $SERVER_NAME) -> portal on 127.0.0.1:$PORT"
 if (( ! ASSUME_YES )) && [[ -t 0 ]]; then
   read -r -p "Continue? [y/N] " ans
   [[ "$ans" =~ ^[Yy] ]] || exit 1
@@ -311,24 +349,42 @@ SERVICE_USER=$SERVICE_USER
 EOF
 
 # ---- nginx -----------------------------------------------------------------------------------
-if (( WITH_NGINX )); then
+if (( WITH_NGINX )) && [[ -e "$NGINX_SITE" ]]; then
+  step "nginx"
+  info "keeping the existing site $NGINX_SITE (it may contain certbot's HTTPS settings); edit it to change ports"
+elif (( WITH_NGINX )); then
   step "Configuring nginx"
   APP_PORT="$(get_env "$ENV_FILE" PORT)"; APP_PORT="${APP_PORT:-8080}"
   if [[ "$(get_env "$ENV_FILE" HOST)" != "127.0.0.1" ]]; then
     warn "HOST in $ENV_FILE is not 127.0.0.1: the portal is also reachable directly on port $APP_PORT"
   fi
+  if ! nginx -t -q 2>/dev/null; then
+    nginx -t >&2 || true
+    die "the existing nginx configuration already fails its test (see above); fix it first, then run the installer again."
+  fi
   # Listen on IPv6 only where the host has it (nginx refuses to start otherwise).
   V6="#"; [[ -f /proc/net/if_inet6 ]] && V6=""
-  sed -e "s|@PORT@|$APP_PORT|g" -e "s|@SERVER_NAME@|$SERVER_NAME|g" -e "s|@V6@|$V6|g" \
+  sed -e "s|@PORT@|$APP_PORT|g" -e "s|@HTTP_PORT@|$HTTP_PORT|g" -e "s|@SERVER_NAME@|$SERVER_NAME|g" -e "s|@V6@|$V6|g" \
       "$DEPLOY_DIR/nginx/lighting-portal.conf" > /etc/nginx/sites-available/lighting-portal
-  ln -sf /etc/nginx/sites-available/lighting-portal /etc/nginx/sites-enabled/lighting-portal
-  if [[ "$SERVER_NAME" == "_" && -L /etc/nginx/sites-enabled/default ]]; then
+  ln -sf /etc/nginx/sites-available/lighting-portal "$NGINX_SITE"
+  # The stock "Welcome to nginx" site listens on port 80. Disable it only if this run installed nginx
+  # (then it is just the welcome page, and it would block nginx from starting if port 80 is taken).
+  # An nginx that was already installed is never changed apart from adding the portal's site.
+  if (( ! NGINX_PREINSTALLED )) && [[ -L /etc/nginx/sites-enabled/default ]]; then
     rm -f /etc/nginx/sites-enabled/default
-    info "disabled nginx's default site (the portal is now the default site on port 80)"
+    info "disabled the stock nginx welcome site that came with the package"
   fi
-  nginx -t -q || die "nginx configuration test failed"
-  if have_systemd; then systemctl enable --quiet nginx; systemctl reload-or-restart nginx; fi
-  info "nginx proxies port 80 to the portal"
+  nginx -t -q || { rm -f "$NGINX_SITE"; die "nginx configuration test failed (the portal's site was removed again)"; }
+  if have_systemd; then
+    systemctl enable --quiet nginx
+    if ! systemctl reload-or-restart nginx; then
+      journalctl -u nginx -n 5 --no-pager -o cat >&2 || true
+      rm -f "$NGINX_SITE"
+      systemctl reload-or-restart nginx 2>/dev/null || true
+      die "nginx could not start with the portal's site (removed again). Another site of this nginx may need a port that is taken."
+    fi
+  fi
+  info "nginx proxies port $HTTP_PORT to the portal"
 fi
 
 # ---- swap in the new build (with database backup and rollback) -------------------------------
@@ -418,13 +474,16 @@ fi
 # ---- summary ---------------------------------------------------------------------------------
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"; IP="${IP:-<server-ip>}"
 # An nginx site from an earlier run (possibly edited by certbot, so never overwritten here) counts too.
-if [[ -e /etc/nginx/sites-enabled/lighting-portal ]] && (( ! WITH_NGINX )); then
+if [[ -e "$NGINX_SITE" ]]; then
   WITH_NGINX=1
-  SERVER_NAME="$(awk '$1=="server_name"{gsub(";","",$2);print $2;exit}' /etc/nginx/sites-enabled/lighting-portal)"
-  grep -q 'listen 443' /etc/nginx/sites-enabled/lighting-portal && HTTPS=1
+  SERVER_NAME="$(awk '$1=="server_name"{gsub(";","",$2);print $2;exit}' "$NGINX_SITE")"
+  HTTP_PORT="$(awk '$1=="listen" && $2 ~ /^[0-9]+/ {gsub(";","",$2); print $2; exit}' "$NGINX_SITE")"
+  grep -q 'listen 443' "$NGINX_SITE" && { HTTPS=1; HTTP_PORT=443; }
 fi
 if (( WITH_NGINX )); then
-  URL="http${HTTPS:+s}://${SERVER_NAME/#_/$IP}/"
+  SHOWN_PORT=""
+  [[ -n "$HTTP_PORT" && "$HTTP_PORT" != 80 && "$HTTP_PORT" != 443 ]] && SHOWN_PORT=":$HTTP_PORT"
+  URL="http${HTTPS:+s}://${SERVER_NAME/#_/$IP}$SHOWN_PORT/"
 else
   URL="http://$IP:$(get_env "$ENV_FILE" PORT)/"
 fi
@@ -452,7 +511,7 @@ if ! (( WITH_NGINX )); then
 fi
 if command -v ufw >/dev/null && grep -q "Status: active" <<<"$(ufw status 2>/dev/null || true)"; then
   echo "  ${Y}Firewall (ufw) is active:${N} allow the ports clients need, e.g."
-  (( WITH_NGINX )) && echo "    ufw allow 80/tcp" || echo "    ufw allow $(get_env "$ENV_FILE" PORT)/tcp"
+  (( WITH_NGINX )) && echo "    ufw allow ${HTTP_PORT:-80}/tcp" || echo "    ufw allow $(get_env "$ENV_FILE" PORT)/tcp"
   (( WITH_MOSQUITTO )) && echo "    ufw allow 1883/tcp"
 fi
 

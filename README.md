@@ -25,6 +25,9 @@ If a Mosquitto broker is already running, connect to it instead of using `--with
 `sudo ./deploy/install.sh --with-nginx --mqtt-url mqtt://127.0.0.1:1883 --mqtt-user lighting-portal --mqtt-password '…'`
 (the portal's broker login and ACL are described in the guide).
 
+If port 80 is already used by another web server, add `--http-port 8081` (or any free port). The installer checks
+the ports first, and never changes an existing web server or broker.
+
 See **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** for options, connecting the controllers, HTTPS, backups, upgrades
 (with automatic rollback) and uninstalling.
 
