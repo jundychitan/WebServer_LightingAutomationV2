@@ -10,6 +10,7 @@ It talks to the controllers only over MQTT, exactly as that firmware documents i
 * **History:** every relay state change, with device, relay, state, time and origin (portal vs device). Filters, paging and CSV export for reports.
 * **Device deletion** for controllers that were removed. History is kept.
 * **Login** with two roles (Admin / User).
+* **Server time broadcast** on the controllers' shared time topic, so their clocks (and schedules) stay correct.
 
 ## Quick start
 
@@ -61,6 +62,9 @@ All settings are environment variables. See [`.env.example`](.env.example).
 | `SESSION_TTL_MIN` | `30` | Sliding login idle timeout |
 | `COOKIE_SECURE` | `false` | Set `true` when served over HTTPS |
 | `INITIAL_ADMIN_PASSWORD` | – | Password of the first `admin` user (only used when there are no users) |
+| `TIME_SYNC_TOPIC` | `server_data/timeSync` | Server time broadcast topic. Set it empty to turn the broadcast off. |
+| `TIME_SYNC_INTERVAL_S` | `300` | Broadcast interval (minimum 10) |
+| `TZ` | system | Server timezone, used for the offset in the time broadcast |
 
 Locked out? `npm run user:add -- <username> <password> admin` creates a user, or resets an existing user's password and role.
 
@@ -76,8 +80,18 @@ Only the topics documented in the firmware README are used. `<id>` is the contro
 | `stat/<id>/event` | Relay change with the firmware `source` (`web`, `mqtt`, `schedule`, `restore`, `modbus`, `button`) |
 | → `cmnd/<id>/relay/<n>` `ON`/`OFF` | Switching from the dashboard (QoS 1, not retained) |
 | → `cmnd/<id>/state` | *Refresh* button: the device republishes its relay states |
+| → `server_data/timeSync` `{"time":"2026-12-20T16:31:18+08:00"}` | Server time broadcast (see below) |
 
-**Not used:** `cmnd/<id>/relay/all`, `cmnd/<id>/time`, the shared `server_data/timeSync` broadcast, and `stat/<id>/time`.
+**Not used:** `cmnd/<id>/relay/all`, `cmnd/<id>/time` and `stat/<id>/time`.
+
+### Server time broadcast
+
+The portal publishes the server's local time, with its UTC offset, on the shared time topic (firmware README §6).
+It does this when it connects to the broker, every `TIME_SYNC_INTERVAL_S` seconds, and about 2 s after any controller
+comes online (a live LWT `Online`), so a rebooted controller gets its clock set quickly. The message is **not
+retained**: a retained copy would hand an old time to every controller that reconnects. Each controller applies the time
+only when its clock is off by more than 5 s, and must have the same topic in Config → Time (the default matches).
+The server's clock should be NTP-synced, and `TZ` should be set if the host does not run in local time.
 
 ### Mapping to the diagram
 
@@ -189,6 +203,7 @@ All endpoints except `/api/login` and `/api/health` need a session cookie. Error
 | `src/devices.ts`, `src/history.ts` | Queries, DTOs, CSV |
 | `src/auth.ts` | Users, password hashing, sessions |
 | `src/mqttService.ts` | Broker connection |
+| `src/timeSync.ts` | Server time broadcast |
 | `src/http/app.ts` | Fastify routes, security headers, SSE |
 | `migrations/*.sql` | Schema, applied in order and tracked in `schema_migrations` |
 | `public/` | Browser UI: plain HTML/CSS/JS, no CDN, works on an isolated LAN |
@@ -210,3 +225,4 @@ npm run typecheck
   match window, the device confirms only one change, and it is credited to the most recent portal command.
 * Relay names come from the controllers and are read-only in the portal (edit them in the controller's Config).
 * No *All ON/OFF* or scheduling in the portal (the firmware has its own schedules).
+* The time broadcast reflects the server clock. If the server clock is wrong, the controllers' clocks will be too.

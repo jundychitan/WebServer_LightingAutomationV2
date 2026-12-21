@@ -16,6 +16,9 @@ export interface Config {
   cookieSecure: boolean;
   initialAdminPassword?: string;
   logLevel: string;
+  /** Shared server-time topic the controllers listen on; '' = do not broadcast. */
+  timeSyncTopic: string;
+  timeSyncIntervalMs: number;
 }
 
 function int(name: string, def: number, min = 0): number {
@@ -41,5 +44,8 @@ export function loadConfig(env = process.env): Config {
     cookieSecure: env.COOKIE_SECURE === 'true',
     initialAdminPassword: env.INITIAL_ADMIN_PASSWORD || undefined,
     logLevel: env.LOG_LEVEL || 'info',
+    // Unset = the firmware default topic; set to an empty value to turn the broadcast off.
+    timeSyncTopic: (env.TIME_SYNC_TOPIC ?? 'server_data/timeSync').trim(),
+    timeSyncIntervalMs: int('TIME_SYNC_INTERVAL_S', 300, 10) * 1000,
   };
 }

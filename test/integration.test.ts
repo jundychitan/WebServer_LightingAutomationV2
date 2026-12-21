@@ -15,6 +15,7 @@ import { CommandService } from '../src/commands.js';
 import { AuthService } from '../src/auth.js';
 import { MqttService } from '../src/mqttService.js';
 import { buildApp } from '../src/http/app.js';
+import { TimeBroadcaster } from '../src/timeSync.js';
 import { silentLogger } from '../src/log.js';
 import { SimDevice } from '../tools/sim-device.js';
 
@@ -27,6 +28,7 @@ let devices: DeviceStore;
 let history: HistoryStore;
 let cookie: string;
 let sim: SimDevice;
+let timeSync: TimeBroadcaster;
 
 async function waitFor<T>(fn: () => T | undefined | null | false, ms = 5000): Promise<T> {
   const end = Date.now() + ms;
@@ -50,7 +52,11 @@ beforeAll(async () => {
   devices = new DeviceStore(db, 35_000);
   history = new HistoryStore(db);
   const ingest = new Ingestor(db, devices, history, bus, silentLogger, { commandMatchWindowMs: 15_000 });
-  portalMqtt = new MqttService({ url, clientId: 'portal-test' }, (t, p, r) => ingest.handle(t, p, r), silentLogger);
+  portalMqtt = new MqttService({ url, clientId: 'portal-test' }, (t, p, r) => {
+    ingest.handle(t, p, r);
+    timeSync.onMessage(t, p, r);
+  }, silentLogger);
+  timeSync = new TimeBroadcaster(portalMqtt, 'server_data/timeSync', 60_000, silentLogger, () => new Date(), 50);
   const commands = new CommandService(db, devices, portalMqtt, bus, silentLogger);
   const auth = new AuthService(db, 30 * 60_000, silentLogger);
   await auth.createUser('admin', 'adminpass1', 'admin');
@@ -63,6 +69,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  timeSync.stop();
   await sim?.stop().catch(() => {});
   await portalMqtt.stop();
   await app.close();
@@ -71,9 +78,17 @@ afterAll(async () => {
 });
 
 describe('portal ⇄ broker ⇄ device', () => {
-  it('auto-enrolls a device from its MQTT messages', async () => {
+  it('auto-enrolls a device from its MQTT messages, and sends it the server time when it comes online', async () => {
+    const probe = mqtt.connect(url);
+    const times: string[] = [];
+    probe.on('message', (_t, p) => times.push(p.toString()));
+    await probe.subscribeAsync('server_data/timeSync');
     sim = new SimDevice({ url, deviceId: 'relay-e2e001', name: 'Main DB', location: 'Level 1', modEn: [true, false, false, false], heartbeatMs: 300 });
     await sim.start();
+    const msg = await waitFor(() => times[0]);
+    await probe.endAsync();
+    const sent = Date.parse(JSON.parse(msg).time);
+    expect(Math.abs(sent - Date.now())).toBeLessThan(5000);
     const d = await waitFor(() => devices.list().find((x) => x.deviceId === 'relay-e2e001' && x.connectivity.status === 'online' && x.relays.length === 8));
     expect(d).toMatchObject({ panelName: 'Main DB', location: 'Level 1' });
   });

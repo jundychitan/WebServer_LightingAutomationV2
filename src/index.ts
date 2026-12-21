@@ -8,6 +8,7 @@ import { DeviceStore } from './devices.js';
 import { HistoryStore } from './history.js';
 import { Ingestor } from './ingest.js';
 import { MqttService } from './mqttService.js';
+import { TimeBroadcaster } from './timeSync.js';
 import { buildApp, startConnectivityWatcher } from './http/app.js';
 
 const cfg = loadConfig();
@@ -22,12 +23,21 @@ const devices = new DeviceStore(db, cfg.offlineAfterMs);
 const history = new HistoryStore(db);
 const auth = new AuthService(db, cfg.sessionTtlMs, log);
 const ingest = new Ingestor(db, devices, history, bus, log, { commandMatchWindowMs: cfg.commandMatchWindowMs });
+// Assigned right after the MQTT service exists (they reference each other).
+let timeSync: TimeBroadcaster | null = null;
 const mqtt = new MqttService(
   { url: cfg.mqttUrl, username: cfg.mqttUsername, password: cfg.mqttPassword, clientId: cfg.mqttClientId },
-  (topic, payload, retained) => ingest.handle(topic, payload, retained),
+  (topic, payload, retained) => {
+    ingest.handle(topic, payload, retained);
+    timeSync?.onMessage(topic, payload, retained);
+  },
   log,
-  (connected) => bus.emit({ type: 'mqtt', connected }),
+  (connected) => {
+    bus.emit({ type: 'mqtt', connected });
+    if (connected) timeSync?.onBrokerConnected();
+  },
 );
+timeSync = new TimeBroadcaster(mqtt, cfg.timeSyncTopic, cfg.timeSyncIntervalMs, log);
 const commands = new CommandService(db, devices, mqtt, bus, log);
 
 const generated = await auth.bootstrap(cfg.initialAdminPassword);
@@ -39,6 +49,7 @@ const app = await buildApp({
   auth, devices, history, commands, bus, logger: log, cookieSecure: cfg.cookieSecure,
   mqttConnected: () => mqtt.isConnected(),
 });
+timeSync.start();
 mqtt.start();
 const stopWatcher = startConnectivityWatcher(devices, bus);
 const purge = setInterval(() => auth.purgeExpiredSessions(), 60 * 60_000);
@@ -48,6 +59,7 @@ await app.listen({ port: cfg.port, host: cfg.host });
 async function shutdown(signal: string) {
   log.info({ signal }, 'shutting down');
   stopWatcher();
+  timeSync?.stop();
   clearInterval(purge);
   await app.close();
   await mqtt.stop();
