@@ -12,7 +12,19 @@ It talks to the controllers only over MQTT, exactly as that firmware documents i
 * **Login** with two roles (Admin / User).
 * **Server time broadcast** on the controllers' shared time topic, so their clocks (and schedules) stay correct.
 
-## Quick start
+## Deploying on a server
+
+On Debian/Ubuntu, one command installs the portal as a hardened systemd service with daily backups. It can also
+set up a Mosquitto broker with logins and ACLs, and nginx:
+
+```bash
+sudo ./deploy/install.sh --with-mosquitto --with-nginx --tz Asia/Manila
+```
+
+See **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** for options, connecting the controllers, HTTPS, backups, upgrades
+(with automatic rollback) and uninstalling.
+
+## Quick start (development)
 
 Requirements: Node.js 20+ and an MQTT broker (e.g. Mosquitto) that the controllers use.
 
@@ -66,7 +78,7 @@ All settings are environment variables. See [`.env.example`](.env.example).
 | `TIME_SYNC_INTERVAL_S` | `300` | Broadcast interval (minimum 10) |
 | `TZ` | system | Server timezone, used for the offset in the time broadcast |
 
-Locked out? `npm run user:add -- <username> <password> admin` creates a user, or resets an existing user's password and role.
+Locked out? `npm run user:add -- <username> <password> admin` (development) or `sudo lighting-portal user-add <username> <password> admin` (installed server) creates a user, or resets an existing user's password and role.
 
 ## How the MQTT protocol is used
 
@@ -208,6 +220,8 @@ All endpoints except `/api/login` and `/api/health` need a session cookie. Error
 | `migrations/*.sql` | Schema, applied in order and tracked in `schema_migrations` |
 | `public/` | Browser UI: plain HTML/CSS/JS, no CDN, works on an isolated LAN |
 | `tools/` | Device simulator, development broker |
+| `deploy/` | Server installer, uninstaller, admin command, systemd/nginx/Mosquitto templates |
+| `docs/DEPLOYMENT.md` | Deployment guide |
 | `test/` | Unit, API and end-to-end (in-process broker + simulated device) tests |
 
 ```bash

@@ -16,7 +16,8 @@
     "migrate": "tsx src/cli/migrate.ts",
     "user:add": "tsx src/cli/user-add.ts",
     "sim": "tsx tools/sim-device.ts",
-    "broker": "tsx tools/dev-broker.ts"
+    "broker": "tsx tools/dev-broker.ts",
+    "backup": "tsx src/cli/backup.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^11.1.6",

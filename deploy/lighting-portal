@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Admin command for an installed Lighting Automation Portal (installed to /usr/local/bin by deploy/install.sh).
+set -euo pipefail
+CONF_DIR=/etc/lighting-portal
+[[ -f "$CONF_DIR/install.conf" ]] || { echo "Lighting Automation Portal is not installed." >&2; exit 1; }
+# shellcheck source=/dev/null
+. "$CONF_DIR/install.conf"
+ENV_FILE="$CONF_DIR/portal.env"
+umask 027
+APP="$PREFIX/app"
+
+as_service() {
+  [[ $EUID -eq 0 ]] || { echo "Run as root: sudo lighting-portal $*" >&2; exit 1; }
+  cd "$APP" && runuser -u "$SERVICE_USER" -- "$NODE" --env-file="$ENV_FILE" "$@"
+}
+
+case "${1:-help}" in
+  status)  systemctl status "$SERVICE" --no-pager; echo; port=$(grep -E '^PORT=' "$ENV_FILE" | cut -d= -f2); curl -fsS "http://127.0.0.1:${port:-8080}/api/health" && echo ;;
+  logs)    shift; exec journalctl -u "$SERVICE" "${@:--f}" ;;
+  restart) exec systemctl restart "$SERVICE" ;;
+  version) cat "$APP/VERSION"; "$NODE" -v ;;
+  backup)  shift; as_service "$APP/dist/src/cli/backup.js" "${1:-$DATA_DIR/backups}" --keep "${2:-14}" ;;
+  user-add)
+    shift
+    [[ $# -ge 2 ]] || { echo "Usage: sudo lighting-portal user-add <username> <password> [admin|user]" >&2; exit 2; }
+    as_service "$APP/dist/src/cli/user-add.js" "$@" ;;
+  migrate) as_service "$APP/dist/src/cli/migrate.js" ;;
+  config)  exec "${EDITOR:-nano}" "$ENV_FILE" ;;
+  *)
+    cat <<USAGE
+Usage: sudo lighting-portal <command>
+  status                         service status and health
+  logs [journalctl options]      follow the log (default -f)
+  restart                        restart after editing the config
+  config                         edit $ENV_FILE
+  version                        installed version and Node.js
+  backup [dir] [keep]            online database backup (default $DATA_DIR/backups, keep 14)
+  user-add <user> <pass> [role]  create a user, or reset password/role (e.g. locked-out admin)
+  migrate                        apply database migrations (also done on every start)
+USAGE
+    ;;
+esac

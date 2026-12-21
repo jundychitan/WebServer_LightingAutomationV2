@@ -1,0 +1,16 @@
+# Daily online database backup (see lighting-portal-backup.timer). Keeps the newest 14.
+[Unit]
+Description=Lighting Automation Portal database backup
+
+[Service]
+Type=oneshot
+User=@USER@
+Group=@USER@
+EnvironmentFile=@CONF_DIR@/portal.env
+UMask=0027
+ExecStart=@NODE@ @PREFIX@/app/dist/src/cli/backup.js @DATA_DIR@/backups --keep 14
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=@DATA_DIR@
+ProtectHome=true
+PrivateTmp=true
