@@ -21,6 +21,10 @@ set up a Mosquitto broker with logins and ACLs, and nginx:
 sudo ./deploy/install.sh --with-mosquitto --with-nginx --tz Asia/Manila
 ```
 
+If a Mosquitto broker is already running, connect to it instead of using `--with-mosquitto`:
+`sudo ./deploy/install.sh --with-nginx --mqtt-url mqtt://127.0.0.1:1883 --mqtt-user lighting-portal --mqtt-password '…'`
+(the portal's broker login and ACL are described in the guide).
+
 See **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** for options, connecting the controllers, HTTPS, backups, upgrades
 (with automatic rollback) and uninstalling.
 

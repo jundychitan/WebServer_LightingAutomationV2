@@ -41,7 +41,9 @@ Usage: sudo $0 [options]
   --mqtt-user USER         Broker username for the portal
   --mqtt-password PASS     Broker password for the portal
   --with-mosquitto         Install and configure a local Mosquitto broker with logins and ACLs
-                           (sets the portal's MQTT settings; prints the login for the controllers)
+                           (sets the portal's MQTT settings; prints the login for the controllers).
+                           Only for a server WITHOUT a broker: refused if Mosquitto is installed or
+                           port 1883/8883 is in use. Use --mqtt-url for an existing broker.
   --with-nginx             Install nginx as reverse proxy on port 80 (portal then listens on 127.0.0.1)
   --server-name NAME       nginx server_name (DNS name of the portal; default: any)
   --tz ZONE                Timezone for the server-time broadcast, e.g. Asia/Manila (default: system)
@@ -113,6 +115,28 @@ done
 [[ -n "$ADMIN_PASSWORD" && ${#ADMIN_PASSWORD} -lt 8 ]] && die "--admin-password must be at least 8 characters"
 [[ -n "$TZ_SET" && ! -e "/usr/share/zoneinfo/$TZ_SET" ]] && die "unknown timezone '$TZ_SET' (see timedatectl list-timezones)"
 (( WITH_MOSQUITTO )) && [[ -n "$MQTT_URL" ]] && die "use either --with-mosquitto or --mqtt-url, not both"
+
+# --with-mosquitto adds its own listener on port 1883 and turns off anonymous access. On a server that
+# already runs a broker this would stop that broker from starting (duplicate listener) or lock out its
+# clients, so it is only allowed on a server without one (or on a broker this installer set up earlier).
+existing_broker() {
+  local why=()
+  if grep -q 'ok installed' <<<"$(dpkg-query -W -f='${Status}' mosquitto 2>/dev/null || true)"; then why+=("the mosquitto package is installed"); fi
+  if command -v ss >/dev/null && grep -Eq '[:.](1883|8883)$' <<<"$(ss -Hltn 2>/dev/null | awk '{print $4}' || true)"; then
+    why+=("a program is listening on MQTT port 1883/8883")
+  fi
+  local IFS=';'; echo "${why[*]}"
+}
+if (( WITH_MOSQUITTO )) && [[ ! -f /etc/mosquitto/conf.d/lighting-portal.conf ]]; then
+  REASON="$(existing_broker)"
+  if [[ -n "$REASON" ]]; then
+    die "an MQTT broker already exists on this server ($REASON).
+       --with-mosquitto would add a second listener on port 1883 and break it, so it was not used.
+       Connect the portal to the existing broker instead, e.g.:
+         sudo $0 --mqtt-url mqtt://127.0.0.1:1883 [--mqtt-user USER --mqtt-password PASS] ...
+       See \"Using an existing Mosquitto broker\" in docs/DEPLOYMENT.md (login and ACL for the portal)."
+  fi
+fi
 
 FIRST_INSTALL=1
 [[ -f "$CONF_DIR/portal.env" ]] && FIRST_INSTALL=0
@@ -371,6 +395,21 @@ if have_systemd; then
     die "installation failed (failed build kept in $PREFIX/app.failed)"
   fi
   info "$SERVICE is running ($(systemctl show -p MainPID --value "$SERVICE"))"
+  # The portal runs without a broker, but is useless without one: say so now rather than later.
+  BROKER_OK=0
+  for _ in $(seq 1 15); do
+    if grep -q '"mqtt":true' <<<"$(curl -fsS "http://127.0.0.1:$(get_env "$ENV_FILE" PORT)/api/health" 2>/dev/null || true)"; then BROKER_OK=1; break; fi
+    sleep 1
+  done
+  if (( BROKER_OK )); then
+    info "connected to the MQTT broker at $(get_env "$ENV_FILE" MQTT_URL)"
+  else
+    warn "the portal is NOT connected to the MQTT broker at $(get_env "$ENV_FILE" MQTT_URL)."
+    REASON="$(journalctl -u "$SERVICE" -n 100 --no-pager -o cat 2>/dev/null | grep '"msg":"MQTT error"' | grep -o '"err":"[^"]*"' | tail -1 | cut -d'"' -f4 || true)"
+    [[ -n "$REASON" ]] && warn "broker says: $REASON"
+    warn "check MQTT_URL / MQTT_USERNAME / MQTT_PASSWORD in $ENV_FILE and the broker's listener and ACL,"
+    warn "then: sudo systemctl restart $SERVICE   (see docs/DEPLOYMENT.md, troubleshooting)"
+  fi
 else
   warn "systemd is not running (container?). Files are installed; start the portal with:"
   warn "  runuser -u $SERVICE_USER -- $NODE --env-file=$ENV_FILE $PREFIX/app/dist/src/index.js"
