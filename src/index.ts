@@ -61,7 +61,7 @@ if (generated) {
 }
 
 const app = await buildApp({
-  auth, devices, history, commands, schedules, bus, logger: log, cookieSecure: cfg.cookieSecure,
+  auth, devices, history, commands, schedules, bus, logger: log, timeZone: cfg.timeZone, cookieSecure: cfg.cookieSecure,
   mqttConnected: () => mqtt.isConnected(),
 });
 timeSync.start();

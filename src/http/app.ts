@@ -11,6 +11,7 @@ import type { DeviceStore } from '../devices.js';
 import { PUBLIC_DIR } from '../relayMatch.js';
 import { historyCsv, type HistoryQuery, type HistoryStore } from '../history.js';
 import { schedulePatch, scheduleInput, type ScheduleStore } from '../schedules.js';
+import { formatOffset } from '../scheduleTime.js';
 
 declare module 'fastify' {
   interface FastifyRequest { user: User | null }
@@ -26,6 +27,9 @@ export interface AppDeps {
   bus: Bus;
   mqttConnected: () => boolean;
   cookieSecure: boolean;
+  /** Server timezone (IANA), shown in the UI's clock. Default: the process timezone. */
+  timeZone?: string;
+  now?: () => number;
   /** pino logger; omit for no request logging (tests). */
   logger?: FastifyBaseLogger;
 }
@@ -156,6 +160,16 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
   // ---- authenticated ------------------------------------------------------------------------
   app.get('/api/me', { preHandler: requireUser }, async (req) => ({ user: req.user, mqtt: deps.mqttConnected() }));
+
+  // Server clock for the top bar: the time schedules run on. The browser shows it in this timezone,
+  // corrected for its own clock's difference from `now`.
+  const timeZone = deps.timeZone ?? (new Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+  const now = deps.now ?? Date.now;
+  app.get('/api/clock', { preHandler: requireUser }, async (_req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const t = now();
+    return { now: t, timeZone, utcOffset: formatOffset(t, timeZone) };
+  });
 
   app.get('/api/devices', { preHandler: requireUser }, async () => ({ devices: devices.list() }));
 

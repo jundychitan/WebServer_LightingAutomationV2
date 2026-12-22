@@ -47,6 +47,11 @@
         </ul>
       </nav>
       <div class="topbar-right">
+        <span id="server-clock" class="server-clock" role="timer" hidden>
+          <span class="clock-label">Server time</span>
+          <time id="server-clock-time"></time>
+          <span id="server-clock-tz" class="clock-tz"></span>
+        </span>
         <span id="broker-status" class="pill" role="status" title="Portal connection to the MQTT broker">Broker…</span>
         <div class="theme-pick">
           <label for="theme">Theme</label>

@@ -13,6 +13,9 @@ It talks to the controllers only over MQTT, exactly as that firmware documents i
   * **Any part of word**: each word may be part of a word or of the relay number. `lob` finds "Lobby Lights"; `3` also finds relays 13, 23 and 30–32.
 
   Several words must all match (`lobby lights`), in any order and any case. Press `/` to jump to the relay box, Enter to focus the first matching switch, Esc to clear the relay text, and **Clear** to reset the location, device and relay. The filter is remembered for the browser tab.
+* **Server clock:** the top bar shows the server's time and timezone (e.g. *Tue 19:45:12 Asia/Manila*) on every page.
+  It is the clock schedules run on, shown in the server's timezone even if the browser is elsewhere, and corrected for
+  any difference between the browser's clock and the server's (hover it to see that difference).
 * **Theme:** choose **Auto** (follow the device's light/dark setting), **Light** or **Dark** from the Theme menu in the top bar or on the sign-in page. The choice is saved in that browser on that device, so it stays after logging out or restarting; other devices keep their own setting.
 * **Device web UI:** each panel has a **Device web UI ↗** link to the controller's own configuration pages at `http://<ip>/`, using the IP address from its last heartbeat. The link is hidden while the device reports no IP. It opens from a browser that can reach the controller's network, and the controller asks for its own login.
 * **History:** every relay state change, with device, relay, state, time and origin (portal vs device). It uses the same **Location → Device → Relay** finder and **Match** setting as the dashboard, plus origin, date range and initial-state filters. The menus list what has been recorded, including deleted devices and earlier names and locations; Location is the one recorded with each event. Results update as you type, and paging and **Export CSV** cover exactly the filtered events.
@@ -336,6 +339,7 @@ All endpoints except `/api/login` and `/api/health` need a session cookie. Error
 | `GET /api/stream` | Server-Sent Events: `device`, `device-removed`, `relay-event`, `mqtt` |
 | `POST /api/account/password` `{current,next}` | Own password |
 | `GET/POST /api/users`, `PATCH /api/users/:id` `{role}`, `POST /api/users/:id/password`, `DELETE /api/users/:id` | Admin |
+| `GET /api/clock` | `{now, timeZone, utcOffset}`: server time for the top-bar clock |
 | `GET /api/health` | `{ok, mqtt}` |
 
 ## Project layout
