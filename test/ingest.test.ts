@@ -24,14 +24,23 @@ describe('enrollment', () => {
     expect(base.every((e) => e.baseline && e.origin === 'device')).toBe(true);
   });
 
-  it('enrolls on stat, event and LWT messages too', () => {
+  it('enrolls on stat and event messages too', () => {
     const ctx = makeCtx();
     ctx.ingest.handle('stat/dev-1/relay/3', 'ON');
     ctx.ingest.handle('stat/dev-2/event', ev(1, 'ON', 'web'));
-    ctx.ingest.handle('tele/dev-3/LWT', 'Online');
-    expect(ctx.devices.list().map((d) => d.deviceId).sort()).toEqual(['dev-1', 'dev-2', 'dev-3']);
+    expect(ctx.devices.list().map((d) => d.deviceId).sort()).toEqual(['dev-1', 'dev-2']);
     // An event is a real change, not a baseline.
     expect(events(ctx)).toMatchObject([{ deviceId: 'dev-2', relayNo: 1, state: 'ON', origin: 'device', deviceSource: 'web' }]);
+  });
+
+  it('an LWT alone does not enroll (Tasmota uses the same topic); it is applied when the device identifies itself', () => {
+    const ctx = makeCtx();
+    ctx.ingest.handle('tele/dev-3/LWT', 'Offline', true);
+    expect(ctx.devices.list()).toHaveLength(0);
+    ctx.ingest.handle('stat/dev-3/relay/1', 'ON', true);
+    const [d] = ctx.devices.list(ctx.now());
+    expect(d).toMatchObject({ deviceId: 'dev-3', kind: 'modbus', lwt: 'Offline' });
+    expect(d!.connectivity.status).toBe('offline');
   });
 
   it('ignores invalid messages and does not enroll from them', () => {

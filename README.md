@@ -2,7 +2,9 @@
 
 A web portal to monitor and switch the lighting relays of the **ESP32 Modbus relay controllers**
 ([`modbus_relayV2`](https://github.com/jundychitan/modbus_relayV2), firmware README §5 "MQTT API").
-It talks to the controllers only over MQTT, exactly as that firmware documents it.
+It talks to the controllers only over MQTT, exactly as that firmware documents it. It also supports
+**Tasmota** switches with energy monitoring, such as the **Nous D3T** DIN-rail meter switch
+(see [Tasmota devices](#tasmota-devices-nous-d3t)).
 
 * **Auto-enrollment:** a controller appears the first time the portal receives a valid status or telemetry message from it. It stays listed while it is offline.
 * **Single-line diagram:** one block per physical **location**, a panel per controller (**panel name**), and every relay with its name and state. Relays can be switched ON/OFF.
@@ -14,6 +16,8 @@ It talks to the controllers only over MQTT, exactly as that firmware documents i
 * **Theme:** choose **Auto** (follow the device's light/dark setting), **Light** or **Dark** from the Theme menu in the top bar or on the sign-in page. The choice is saved in that browser on that device, so it stays after logging out or restarting; other devices keep their own setting.
 * **Device web UI:** each panel has a **Device web UI ↗** link to the controller's own configuration pages at `http://<ip>/`, using the IP address from its last heartbeat. The link is hidden while the device reports no IP. It opens from a browser that can reach the controller's network, and the controller asks for its own login.
 * **History:** every relay state change, with device, relay, state, time and origin (portal vs device). It uses the same **Location → Device → Relay** finder and **Match** setting as the dashboard, plus origin, date range and initial-state filters. The menus list what has been recorded, including deleted devices and earlier names and locations; Location is the one recorded with each event. Results update as you type, and paging and **Export CSV** cover exactly the filtered events.
+* **Energy readings** of Tasmota devices (power, voltage, current, power factor, energy today/yesterday/total…) on
+  their panel, with units, only for the values the device reports. Old readings are marked stale, never shown as current.
 * **Device deletion** for controllers that were removed. History is kept.
 * **Login** with two roles (Admin / User).
 * **Server time broadcast** on the controllers' shared time topic, so their clocks (and schedules) stay correct.
@@ -70,6 +74,12 @@ npm run sim -- --id relay-a1b2c3 --name "DB-1 Lighting" --location "Level 1" --b
 
 `tools/sim-device.ts` behaves like the firmware on MQTT: LWT, retained `stat/<id>/relay/<n>`, `stat/<id>/event`,
 10 s heartbeat, and it obeys `cmnd/<id>/relay/<n>` and `cmnd/<id>/state`.
+
+A simulated Tasmota meter switch (documented Tasmota messages only; `--relays 2` reports `POWER1`/`POWER2`):
+
+```bash
+npm run sim:tasmota -- --topic tasmota_D3T001 --tele 30 --load 60
+```
 
 ## Configuration
 
@@ -136,6 +146,70 @@ The dashboard publishes `cmnd/<id>/relay/<n>`. The relay is **not** shown as swi
 (the firmware confirms only after the relay board acknowledged the Modbus write). The switch shows "…" while
 waiting, and a warning appears if no confirmation arrives within 10 s. Commands are refused (with a message) when the device
 or its relay board is offline, or the portal is not connected to the broker.
+
+## Tasmota devices (Nous D3T)
+
+The portal supports devices running **Tasmota** firmware with MQTT enabled, such as the Nous D3T ("Nous DIN Smart
+Switch 25A DIN Relay (D3T)": ESP32, Tasmota pre-installed, a BL0942 energy-monitoring chip and a bistable relay,
+according to its [Tasmota template](https://templates.blakadder.com/nous_D3T.html)). Everything below comes from the
+Tasmota documentation ([MQTT](https://tasmota.github.io/docs/MQTT/), [Commands](https://tasmota.github.io/docs/Commands/),
+[Power monitoring](https://tasmota.github.io/docs/Power-Monitoring-Calibration/)); `src/tasmota.ts` lists the sources
+for each message. No D3T was available for testing: the portal was tested against the documented payloads and a
+simulator (`tools/sim-tasmota.ts`).
+
+### Device settings
+
+Set these on the device's own web page (**Configuration → Configure MQTT**) or its **Console**:
+
+| Setting | Value | Why |
+|---|---|---|
+| MQTT **Host / Port** | The broker the portal uses, `1883` | |
+| MQTT **User / Password** | With `--with-mosquitto`: user `relay` and its password (`/etc/lighting-portal/credentials.txt`) | The `relay` login may publish `tele/#`, `stat/#` and receive `cmnd/#`, which is what Tasmota needs |
+| **Topic** | Unique per device. The default `tasmota_XXXXXX` (last 6 MAC digits) is fine | It is the device's ID in the portal. Letters, digits, `_` and `-` only |
+| **Full Topic** | `%prefix%/%topic%/` (the default) | The portal only understands the default layout `tele/<topic>/…`, `stat/<topic>/…`, `cmnd/<topic>/…` |
+| `StateText1`/`StateText2` | `OFF`/`ON` (the defaults) | Other texts are not guessed at; such relay states are ignored |
+| `SetOption4` | `0` (the default) | Command replies on `stat/<topic>/RESULT` (the portal also reads `stat/<topic>/POWER`) |
+| `TelePeriod` | `60` recommended (default `300`, range 10–3600) | How often the device sends STATE and SENSOR. The portal marks the device offline, and its readings stale, after 2.5 periods without one |
+| `PowerRetain` | `0` (the default) | A retained power state would be replayed as old news; the portal asks the device for its state instead |
+| `PowerDelta` | optional, e.g. `110` (=10 W) | Sends readings immediately when the power changes by that much, between TelePeriods |
+
+Example in the Console: `Backlog TelePeriod 60; SetOption4 0; PowerRetain 0`.
+
+Do not set `TelePeriod 0`: the device then sends no readings, and the portal can only rely on its LWT for
+online/offline (readings are shown as stale).
+
+### What the portal does with it
+
+| Topic | Portal use |
+|---|---|
+| `tele/<topic>/LWT` `Online`/`Offline` | Connectivity (same topic as the controllers; an LWT alone does not enroll a device) |
+| `tele/<topic>/STATE` | Enrolls it as a Tasmota device. Relay states (`POWER`, or `POWER1`…`POWER32`), uptime, Wi-Fi signal (`Wifi.Signal`, dBm) |
+| `tele/<topic>/SENSOR` | Energy readings from `ENERGY` (only fields that are numbers in a plausible range; others are logged and ignored) |
+| `stat/<topic>/RESULT`, `stat/<topic>/POWER[n]` | Relay state changes, and the `TelePeriod` reply |
+| `tele/<topic>/INFO1`, `INFO2`, `stat/<topic>/STATUS2`, `STATUS5` | Module, firmware version, IP and MAC address |
+| → `cmnd/<topic>/POWER` (or `POWER<n>`) `ON`/`OFF` | Switching from the dashboard. A device that reports `POWER` gets `POWER`; one that reports `POWER1`… gets `POWER<n>` |
+| → `cmnd/<topic>/TelePeriod` (empty), `cmnd/<topic>/Status` `5` and `2` | Sent when the device is first seen, comes online, when the portal connects to the broker, and by *Refresh*. The empty `TelePeriod` makes the device send STATE and SENSOR at once and reports its period |
+
+* **Relays shown** are the ones the device reports. Whether the D3T's two-pin bistable relay appears as one channel
+  (`POWER`) or two depends on its template and `SetOption152`; the portal shows whatever the device reports.
+* **Panel name and location:** Tasmota does not report a location, so an **admin** sets both with **Edit…** on the
+  panel. Until then the panel is named after its Topic and sits in "Unassigned location". Relays are named
+  "Relay 1", "Relay 2"…
+* **Energy readings** shown (only those present in the latest SENSOR message): Active power (W), Voltage (V),
+  Current (A), Power factor, Apparent power (VA), Reactive power (var), Energy today / yesterday / total (kWh), and
+  Energy since last report (Wh). Hovering *Energy total* shows when counting started (`TotalStartTime`).
+  Only the latest readings are kept (no meter history). Readings in a **retained** SENSOR message are not
+  stored, because they could be arbitrarily old.
+* **Stale readings:** when no SENSOR arrives within 2.5 TelePeriods, or the device is offline, the readings are dimmed
+  and labelled "Stale: last reading … ago". A malformed SENSOR message never replaces good readings.
+* **Device web UI** links to `http://<ip>/` from INFO2/Status 5.
+* **History** records Tasmota relay changes like the controllers'. A change made from the portal is credited to the
+  user; one made at the device (button, its own web page, its timers or rules) is a device action. Tasmota does not
+  report the source, so the detail reads "source not reported".
+* **Deleting** an offline Tasmota device clears its retained `LWT`, `STATE`, `SENSOR`, `INFO1-3`, `RESULT`, `POWER[n]`
+  and `STATUS2/5` messages.
+* Not shown: the D3T's temperature sensor (its Tasmota message key is not documented for this device), frequency,
+  and any other sensors.
 
 ## Event history
 
@@ -208,9 +282,10 @@ All endpoints except `/api/login` and `/api/health` need a session cookie. Error
 | Method & path | |
 |---|---|
 | `POST /api/login` `{username,password}` / `POST /api/logout` / `GET /api/me` | Session |
-| `GET /api/devices`, `GET /api/devices/:id` | Devices with connectivity and relays |
+| `GET /api/devices`, `GET /api/devices/:id` | Devices with `kind` (`modbus`/`tasmota`), connectivity, relays and, for Tasmota, `meter` `{readings, totalStartTime, deviceTime, receivedAt, stale}` |
 | `POST /api/devices/:id/relays/:n` `{state:"ON"\|"OFF"}` | Switch. `202` = sent; the change arrives via the stream when confirmed. |
-| `POST /api/devices/:id/refresh` | Publish `cmnd/<id>/state` |
+| `POST /api/devices/:id/refresh` | Publish `cmnd/<id>/state` (Tasmota: the TelePeriod and Status queries) |
+| `PATCH /api/devices/:id` `{name?, location?}` | Admin. Tasmota devices only (controllers report their own). Empty string clears. |
 | `DELETE /api/devices/:id` | Admin. Offline devices only. |
 | `GET /api/history`, `GET /api/history.csv` | Query: `location` (as recorded) or `unassigned=1`, `device`, `q` (relay name/number text) with `match=word\|part` (default `word`), `relay` (number), `origin`, `from`, `to`, `baseline`, `limit`, `before` |
 | `GET /api/history/options` | Devices, locations and relay names found in the history (for the filter menus) |
@@ -224,6 +299,8 @@ All endpoints except `/api/login` and `/api/health` need a session cookie. Error
 | Path | |
 |---|---|
 | `src/protocol.ts` | Topic and payload parsing (firmware MQTT API) |
+| `src/tasmota.ts`, `src/tasmotaQueries.ts` | Tasmota topics and payloads (with sources), and the queries sent to new Tasmota devices |
+| `public/meter.js` (`src/meter.ts`) | Energy reading labels, units, validation and formatting, shared by server and browser |
 | `src/ingest.ts` | Enrollment, state tracking, de-duplication, origin attribution |
 | `src/commands.ts` | Relay commands, refresh, device deletion |
 | `src/devices.ts`, `src/history.ts` | Queries, DTOs, CSV |
@@ -233,7 +310,7 @@ All endpoints except `/api/login` and `/api/health` need a session cookie. Error
 | `src/http/app.ts` | Fastify routes, security headers, SSE |
 | `migrations/*.sql` | Schema, applied in order and tracked in `schema_migrations` |
 | `public/` | Browser UI: plain HTML/CSS/JS, no CDN, works on an isolated LAN |
-| `tools/` | Device simulator, development broker |
+| `tools/` | Controller and Tasmota simulators, development broker |
 | `deploy/` | Server installer, uninstaller, admin command, systemd/nginx/Mosquitto templates |
 | `docs/DEPLOYMENT.md` | Deployment guide |
 | `test/` | Unit, API and end-to-end (in-process broker + simulated device) tests |
@@ -252,5 +329,12 @@ npm run typecheck
 * If two people (or a portal user and another MQTT client) send the same command to the same relay within the
   match window, the device confirms only one change, and it is credited to the most recent portal command.
 * Relay names come from the controllers and are read-only in the portal (edit them in the controller's Config).
+  Tasmota relays are named "Relay 1", "Relay 2"…
+* Tasmota: only the default Full Topic `%prefix%/%topic%/` and the default `ON`/`OFF` state texts are supported; no
+  meter history; the temperature sensor and frequency are not shown. A Tasmota device that is already connected when
+  the portal starts is found at its next STATE/SENSOR message (up to one TelePeriod), or at once if it reconnects.
+  Any Tasmota device on the same broker is enrolled, not only D3Ts (delete the ones you don't want; they come back
+  if they keep reporting, so give them another broker or an ACL that denies them).
+* A controller and a Tasmota device must not use the same ID/Topic.
 * No *All ON/OFF* or scheduling in the portal (the firmware has its own schedules).
 * The time broadcast reflects the server clock. If the server clock is wrong, the controllers' clocks will be too.

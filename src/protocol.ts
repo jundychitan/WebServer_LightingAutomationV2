@@ -19,8 +19,13 @@ import { z } from 'zod';
 export const RELAYS_PER_MODULE = 8;
 export const MAX_RELAYS = 32;
 
-/** Topic filters the portal subscribes to. */
-export const SUBSCRIPTIONS = ['tele/+/heartbeat', 'tele/+/LWT', 'stat/+/relay/+', 'stat/+/event'] as const;
+/**
+ * Topic filters the portal subscribes to: the controllers' topics (tele/<id>/heartbeat|LWT,
+ * stat/<id>/event, stat/<id>/relay/<n>) and Tasmota's (tele/<topic>/LWT|STATE|SENSOR|INFO1|INFO2,
+ * stat/<topic>/RESULT|POWER[x]|STATUS2|STATUS5, see tasmota.ts). Single-level wildcards keep the two
+ * filters from overlapping, so no message is delivered twice; anything else is ignored by the parsers.
+ */
+export const SUBSCRIPTIONS = ['tele/+/+', 'stat/+/+', 'stat/+/relay/+'] as const;
 
 /** Firmware relay-change sources (relays.cpp relaySourceName). */
 export const DEVICE_SOURCES = ['web', 'mqtt', 'schedule', 'restore', 'modbus', 'button'] as const;

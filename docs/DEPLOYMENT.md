@@ -117,6 +117,11 @@ On each controller's own web page (`http://<controller-ip>`, see the firmware RE
 
 Save and reboot the controller. It appears on the portal dashboard within about 10 s.
 
+**Tasmota devices (e.g. Nous D3T):** in **Configuration → Configure MQTT** set the same broker host and port, user
+`relay` and its password, a unique **Topic**, and leave **Full Topic** at `%prefix%/%topic%/`. Then, in the Console,
+`TelePeriod 60`. The device appears within a few seconds of connecting; an admin then sets its panel name and location
+with **Edit…**. See the README section *Tasmota devices* for all settings.
+
 ## 4. The Mosquitto broker (`--with-mosquitto`)
 
 * Anonymous access is off. There are two logins:
@@ -168,16 +173,17 @@ address and login. The portal only needs its own login (if the broker requires l
    topic read stat/#
    topic write cmnd/#
    topic write server_data/timeSync
-   topic write tele/+/LWT
+   topic write tele/+/+
+   topic write stat/+/+
    topic write stat/+/relay/+
    ```
 
    | Line | Why |
    |---|---|
-   | `read tele/#`, `read stat/#` | Heartbeats, LWT, relay states and events from the controllers |
-   | `write cmnd/#` | Switching relays (`cmnd/<id>/relay/<n>`) and Refresh (`cmnd/<id>/state`) |
+   | `read tele/#`, `read stat/#` | Heartbeats, LWT, relay states and events from the controllers; STATE, SENSOR, RESULT and POWER from Tasmota devices |
+   | `write cmnd/#` | Switching relays (`cmnd/<id>/relay/<n>`, Tasmota `cmnd/<topic>/POWER`) and Refresh (`cmnd/<id>/state`, Tasmota `TelePeriod`/`Status`) |
    | `write server_data/timeSync` | Server time broadcast (use your `TIME_SYNC_TOPIC` if you changed it) |
-   | `write tele/+/LWT`, `write stat/+/relay/+` | Clearing a deleted device's retained messages. Without these, deleting still works, but the old retained messages stay on the broker. |
+   | `write tele/+/+`, `write stat/+/+`, `write stat/+/relay/+` | Clearing a deleted device's retained messages (controllers: LWT and relay states; Tasmota: LWT, STATE, SENSOR, INFO, RESULT, POWER). Without these, deleting still works, but the old retained messages stay on the broker. |
 
 4. **Apply the changes without disconnecting anyone.** A reload re-reads the password and ACL files, and connected
    controllers and clients stay connected:

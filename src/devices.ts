@@ -1,5 +1,9 @@
 import type { DB } from './db/index.js';
 import { installedRelays, RELAYS_PER_MODULE } from './protocol.js';
+import { tasmotaWindowMs } from './tasmota.js';
+import type { MeterReadings } from './meter.js';
+
+export type DeviceKind = 'modbus' | 'tasmota';
 
 export interface DeviceRow {
   id: number;
@@ -21,6 +25,17 @@ export interface DeviceRow {
   last_heartbeat_at: number | null;
   enrolled_at: number;
   deleted_at: number | null;
+  kind: DeviceKind;
+  model: string | null;
+  tele_period_s: number | null;
+  power_indexed: 0 | 1 | null;
+}
+
+interface MeterRow {
+  readings: string;
+  total_start_time: string | null;
+  device_time: string | null;
+  received_at: number;
 }
 
 interface RelayRow {
@@ -40,13 +55,27 @@ export interface RelayDTO {
   name: string;
   state: boolean | null;
   stateChangedAt: number | null;
-  board: number; // Modbus ID 1..4
+  board: number | null; // Modbus ID 1..4 (controllers); null for Tasmota devices
   boardOnline: boolean | null;
+}
+
+/** Latest energy readings (Tasmota "ENERGY"): only fields the device sent. */
+export interface MeterDTO {
+  readings: MeterReadings;
+  totalStartTime: string | null;
+  deviceTime: string | null;
+  receivedAt: number;
+  /** True when the readings are older than the device's reporting window, or the device is offline. */
+  stale: boolean;
 }
 
 export interface DeviceDTO {
   id: number;
   deviceId: string;
+  kind: DeviceKind;
+  /** Tasmota module name (INFO1 "Module"). */
+  model: string | null;
+  telePeriodS: number | null;
   panelName: string;
   name: string | null;
   location: string | null;
@@ -67,6 +96,7 @@ export interface DeviceDTO {
   enrolledAt: number;
   connectivity: Connectivity;
   relays: RelayDTO[];
+  meter: MeterDTO | null;
 }
 
 function jsonBools(s: string | null): boolean[] | null {
@@ -96,12 +126,22 @@ export function deviceWebUrl(ip: string | null): string | null {
   return `http://${o.join('.')}/`;
 }
 
+/**
+ * How long after its last live message a device still counts as online. Controllers send a heartbeat
+ * every 10 s (offlineAfterMs). Tasmota devices report every TelePeriod (default 300 s), so their window
+ * is 2.5 periods; with telemetry switched off (TelePeriod 0) only the LWT tells (null = no time limit).
+ */
+export function offlineWindowMs(d: Pick<DeviceRow, 'kind' | 'tele_period_s'>, offlineAfterMs: number): number | null {
+  return d.kind === 'tasmota' ? tasmotaWindowMs(d.tele_period_s, offlineAfterMs) : offlineAfterMs;
+}
+
 export function connectivity(d: DeviceRow, now: number, offlineAfterMs: number): Connectivity {
   if (d.lwt === 'Offline' && (d.lwt_at ?? 0) >= (d.last_seen_at ?? 0)) {
     return { status: 'offline', reason: 'lwt-offline' };
   }
   if (d.last_seen_at === null) return { status: 'offline', reason: 'never-seen' };
-  if (now - d.last_seen_at > offlineAfterMs) return { status: 'offline', reason: 'no-recent-messages' };
+  const windowMs = offlineWindowMs(d, offlineAfterMs);
+  if (windowMs !== null && now - d.last_seen_at > windowMs) return { status: 'offline', reason: 'no-recent-messages' };
   return { status: 'online', reason: null };
 }
 
@@ -122,18 +162,34 @@ export class DeviceStore {
       .all() as DeviceRow[];
   }
 
+  /** Latest meter readings; stale when older than the device's window or when it is offline. */
+  private meter(d: DeviceRow, conn: Connectivity, now: number): MeterDTO | null {
+    const m = this.db.prepare('SELECT * FROM meter_readings WHERE device_pk = ?').get(d.id) as MeterRow | undefined;
+    if (!m) return null;
+    let readings: MeterReadings = {};
+    try { readings = JSON.parse(m.readings) as MeterReadings; } catch { return null; }
+    const windowMs = offlineWindowMs(d, this.offlineAfterMs);
+    const old = windowMs !== null && now - m.received_at > windowMs;
+    return {
+      readings, totalStartTime: m.total_start_time, deviceTime: m.device_time, receivedAt: m.received_at,
+      stale: old || conn.status !== 'online',
+    };
+  }
+
   toDTO(d: DeviceRow, now = Date.now()): DeviceDTO {
     const modulesEnabled = jsonBools(d.modules_enabled);
     const modulesOnline = jsonBools(d.modules_online);
-    const installed = new Set(installedRelays(modulesEnabled));
+    const tasmota = d.kind === 'tasmota';
+    // Controllers: the relays of installed boards. Tasmota: the relays the device has reported.
+    const installed = tasmota ? null : new Set(installedRelays(modulesEnabled));
     const relayRows = this.db
       .prepare('SELECT * FROM relays WHERE device_pk = ? ORDER BY relay_no')
       .all(d.id) as RelayRow[];
     const relays: RelayDTO[] = relayRows
-      .filter((r) => installed.has(r.relay_no))
+      .filter((r) => !installed || installed.has(r.relay_no))
       .map((r) => {
-        const board = Math.floor((r.relay_no - 1) / RELAYS_PER_MODULE) + 1;
-        const online = modulesOnline?.[board - 1];
+        const board = tasmota ? null : Math.floor((r.relay_no - 1) / RELAYS_PER_MODULE) + 1;
+        const online = board === null ? undefined : modulesOnline?.[board - 1];
         return {
           relayNo: r.relay_no,
           name: r.name,
@@ -143,9 +199,13 @@ export class DeviceStore {
           boardOnline: online === undefined ? null : online,
         };
       });
+    const conn = connectivity(d, now, this.offlineAfterMs);
     return {
       id: d.id,
       deviceId: d.device_id,
+      kind: d.kind,
+      model: d.model,
+      telePeriodS: d.tele_period_s,
       panelName: d.name?.trim() || d.device_id,
       name: d.name,
       location: d.location,
@@ -163,8 +223,9 @@ export class DeviceStore {
       lastSeenAt: d.last_seen_at,
       lastHeartbeatAt: d.last_heartbeat_at,
       enrolledAt: d.enrolled_at,
-      connectivity: connectivity(d, now, this.offlineAfterMs),
+      connectivity: conn,
       relays,
+      meter: this.meter(d, conn, now),
     };
   }
 
