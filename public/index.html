@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Lighting Automation Portal</title>
   <link rel="stylesheet" href="/styles.css">
+  <script src="/theme.js"></script>
   <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -12,6 +13,14 @@
 
   <!-- Login -->
   <section id="login-view" class="login" hidden>
+    <div class="theme-pick">
+      <label for="theme-login">Theme</label>
+      <select id="theme-login" data-theme-picker>
+        <option value="auto">Auto (system)</option>
+        <option value="light">Light</option>
+        <option value="dark">Dark</option>
+      </select>
+    </div>
     <form id="login-form" class="card login-card" novalidate>
       <h1>Lighting Automation Portal</h1>
       <p class="muted">Sign in to monitor and switch lighting relays.</p>
@@ -38,6 +47,14 @@
       </nav>
       <div class="topbar-right">
         <span id="broker-status" class="pill" role="status" title="Portal connection to the MQTT broker">Broker…</span>
+        <div class="theme-pick">
+          <label for="theme">Theme</label>
+          <select id="theme" data-theme-picker>
+            <option value="auto">Auto (system)</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
+        </div>
         <span id="who" class="muted"></span>
         <button id="logout" class="btn small">Log out</button>
       </div>
