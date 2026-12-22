@@ -9,7 +9,7 @@ import type { Bus, BusEvent } from '../bus.js';
 import { ServiceError, type CommandService } from '../commands.js';
 import type { DeviceStore } from '../devices.js';
 import { PUBLIC_DIR } from '../relayMatch.js';
-import { historyCsv, type HistoryQuery, type HistoryStore } from '../history.js';
+import { historyCsv, isCursor, type HistoryQuery, type HistoryStore } from '../history.js';
 import { schedulePatch, scheduleInput, type ScheduleStore } from '../schedules.js';
 import { formatOffset } from '../scheduleTime.js';
 
@@ -51,8 +51,9 @@ const historyQuery = z.object({
   from: z.string().optional(),
   to: z.string().optional(),
   baseline: z.enum(['0', '1']).optional(),
+  type: z.enum(['relay', 'connection']).optional(),
   limit: z.coerce.number().int().min(1).max(1000).optional(),
-  before: z.coerce.number().int().positive().optional(),
+  before: z.string().refine(isCursor, 'Invalid paging position').optional(),
 });
 
 function parseTime(s: string | undefined, name: string): number | undefined {
@@ -75,8 +76,9 @@ function toHistoryQuery(raw: unknown): HistoryQuery {
     from: parseTime(q.from, 'from'),
     to: parseTime(q.to, 'to'),
     includeBaseline: q.baseline === '1',
+    type: q.type,
     limit: q.limit,
-    beforeId: q.before,
+    before: q.before,
   };
 }
 
@@ -237,7 +239,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const limit = q.limit ?? 100;
     const events = history.query({ ...q, limit });
     const last = events[events.length - 1];
-    return { events, nextBefore: events.length === limit && last ? last.id : null };
+    return { events, nextBefore: events.length === limit && last ? last.cursor : null };
   });
 
   app.get('/api/history/options', { preHandler: requireUser }, async () => history.options());

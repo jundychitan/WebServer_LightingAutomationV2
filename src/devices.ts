@@ -29,6 +29,8 @@ export interface DeviceRow {
   model: string | null;
   tele_period_s: number | null;
   power_indexed: 0 | 1 | null;
+  conn_status: 'online' | 'offline' | null;
+  conn_changed_at: number | null;
 }
 
 interface MeterRow {

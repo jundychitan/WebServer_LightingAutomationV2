@@ -245,6 +245,8 @@ table.data th { background: var(--bg); position: sticky; top: 0; }
 .state { font-weight: 700; padding: 0 .4rem; border-radius: 4px; border: 1px solid; }
 .state.on { color: var(--on); background: var(--on-bg); }
 .state.off { color: var(--off); background: var(--off-bg); }
+.state.online { color: var(--ok); background: var(--ok-bg); }
+.state.offline { color: var(--bad); background: var(--bad-bg); }
 .tag { font-size: .78rem; padding: 0 .35rem; border-radius: 4px; background: var(--bg); border: 1px solid var(--line); }
 #history-more { margin-top: .75rem; }
 
