@@ -48,15 +48,29 @@
       <section id="view-dashboard" data-view-panel="dashboard" aria-labelledby="dash-title">
         <div class="toolbar">
           <h1 id="dash-title">Single-line diagram</h1>
-          <div class="search">
-            <label for="search" class="visually-hidden">Search relays</label>
-            <input id="search" type="search" placeholder="Search relay, panel, location…  ( / )" autocomplete="off"
-                   aria-describedby="search-count">
+          <div class="finder" role="search" aria-label="Find a relay">
+            <div class="field">
+              <label for="f-location">Location</label>
+              <select id="f-location"></select>
+            </div>
+            <div class="field">
+              <label for="f-device">Device</label>
+              <select id="f-device"></select>
+            </div>
+            <div class="field grow">
+              <label for="f-relay">Relay</label>
+              <input id="f-relay" type="search" list="f-relay-list" placeholder="Name or number  ( / )"
+                     autocomplete="off" aria-describedby="search-count">
+              <datalist id="f-relay-list"></datalist>
+            </div>
+            <button id="f-clear" class="btn" type="button">Clear</button>
             <span id="search-count" class="muted" aria-live="polite"></span>
           </div>
           <div id="summary" class="summary muted" aria-live="polite"></div>
         </div>
         <div id="diagram" class="diagram"></div>
+        <p id="no-match" class="empty" hidden>No relay matches this search. Widen the location or device, or press
+          Clear.</p>
         <p id="empty" class="empty" hidden>No devices enrolled yet. A controller appears here automatically when the
           portal receives its first heartbeat or status message on MQTT.</p>
       </section>

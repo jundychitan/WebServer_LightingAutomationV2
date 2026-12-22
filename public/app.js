@@ -28,7 +28,7 @@ const state = {
   devices: new Map(), // id -> device DTO
   panels: new Map(), // id -> { el, sig, relays: Map<no, {...}> }
   pending: new Map(), // "id:relay" -> { target, timer }
-  query: '',
+  filter: loadFilter(), // drill-down: { location, device, relay }
   stream: null,
   historyNext: null,
 };
@@ -259,7 +259,8 @@ function buildPanel(d) {
     title: 'Ask the device to republish its relay states',
     onclick: () => api('POST', `/api/devices/${d.id}/refresh`).then(() => toast('State refresh requested'), (e) => toast(e.message, 'err')),
   });
-  actions.append(refresh);
+  const web = h('a', { class: 'btn small', target: '_blank', rel: 'noopener noreferrer', text: 'Device web UI ↗' });
+  actions.append(web, refresh);
   let del = null;
   if (state.user?.role === 'admin') {
     del = h('button', { class: 'btn small danger', type: 'button', text: 'Delete…', onclick: () => confirmDelete(d.id) });
@@ -271,14 +272,13 @@ function buildPanel(d) {
   for (const r of d.relays) {
     const { svg, blade } = contactSymbol();
     const nameEl = h('span', { class: 'n' });
-    const noEl = h('span', { class: 'no' });
     const sw = h('button', {
       class: 'switch', type: 'button', role: 'switch', id: `sw-${d.id}-${r.relayNo}`,
       onclick: () => toggleRelay(d.id, r.relayNo),
     }, h('span', { class: 'lbl' }), h('span', { class: 'knob', 'aria-hidden': 'true' }));
-    const li = h('li', { class: 'relay' }, svg, h('div', { class: 'relay-name' }, nameEl, h('br'), noEl), sw);
+    const li = h('li', { class: 'relay' }, svg, h('div', { class: 'relay-name' }, nameEl), sw);
     list.append(li);
-    relays.set(r.relayNo, { li, sw, nameEl, noEl, blade });
+    relays.set(r.relayNo, { li, sw, nameEl, blade });
   }
   const panelEl = h('article', { class: 'panel', 'aria-labelledby': titleId },
     h('div', { class: 'panel-head' },
@@ -287,7 +287,7 @@ function buildPanel(d) {
     staleNote,
     list);
   const wrap = h('div', { class: 'panel-wrap', 'data-device': d.id }, panelEl);
-  const p = { el: wrap, panelEl, sig: panelSig(d), statusPill, meta, boards, staleNote, del, refresh, relays, title: $(`#${titleId}`, panelEl) };
+  const p = { el: wrap, panelEl, sig: panelSig(d), statusPill, meta, boards, staleNote, del, refresh, web, relays, title: $(`#${titleId}`, panelEl) };
   state.panels.set(d.id, p);
   updatePanel(d, p);
   return wrap;
@@ -314,6 +314,13 @@ function updatePanel(d, p) {
   p.staleNote.textContent = online ? '' : `${offlineReason[d.connectivity.reason] ?? 'Offline'}. Relay states shown are the last known.`;
   p.staleNote.hidden = online;
   p.refresh.disabled = !online;
+  // The controller serves its own configuration pages on its LAN address (taken from its heartbeat).
+  p.web.hidden = !d.webUrl;
+  if (d.webUrl) {
+    p.web.href = d.webUrl;
+    p.web.title = `Open ${d.panelName}'s own web page (${d.ip})${online ? '' : ' - last known address, the device is offline'}`;
+    p.web.setAttribute('aria-label', `Device web UI of ${d.panelName} (opens in a new tab)`);
+  }
   if (p.del) {
     p.del.disabled = online;
     p.del.title = online ? 'Only a device that has stopped reporting can be deleted' : 'Remove this device from the portal';
@@ -324,7 +331,6 @@ function updatePanel(d, p) {
     const name = r.name || `Relay ${r.relayNo}`;
     el.nameEl.textContent = name;
     el.nameEl.dataset.text = name;
-    el.noEl.textContent = `R${r.relayNo} · board ${r.board}${r.stateChangedAt ? ` · changed ${fmtAgo(r.stateChangedAt)}` : ''}`;
     const pend = state.pending.get(`${d.id}:${r.relayNo}`);
     const known = r.state !== null;
     const boardDown = r.boardOnline === false;
@@ -377,7 +383,53 @@ async function toggleRelay(id, relayNo) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Search
+// Relay finder: drill down by location, then device (panel), then relay name or number.
+function loadFilter() {
+  try {
+    const f = JSON.parse(sessionStorage.getItem('relayFilter') || '{}');
+    return { location: String(f.location ?? ''), device: String(f.device ?? ''), relay: String(f.relay ?? '') };
+  } catch { return { location: '', device: '', relay: '' }; }
+}
+function saveFilter() {
+  try { sessionStorage.setItem('relayFilter', JSON.stringify(state.filter)); } catch { /* private mode */ }
+}
+
+const devicesInScope = () => [...state.devices.values()]
+  .filter((d) => !state.filter.location || locationName(d) === state.filter.location);
+
+function setOptions(select, options) {
+  // Rebuild only when the list changed, so an open drop-down is not disturbed by live updates.
+  const sig = JSON.stringify(options);
+  if (select.dataset.sig === sig) return;
+  select.dataset.sig = sig;
+  select.replaceChildren(...options.map(([value, label]) => h('option', { value, text: label })));
+}
+
+function refreshFinder() {
+  const f = state.filter;
+  const locs = [...new Set([...state.devices.values()].map(locationName))].sort((a, b) => a.localeCompare(b));
+  if (f.location && !locs.includes(f.location)) f.location = '';
+  setOptions($('#f-location'), [['', `All locations (${locs.length})`], ...locs.map((l) => [l, l])]);
+  $('#f-location').value = f.location;
+
+  const devs = devicesInScope().sort((a, b) =>
+    locationName(a).localeCompare(locationName(b)) || a.panelName.localeCompare(b.panelName));
+  if (f.device && !devs.some((d) => String(d.id) === f.device)) f.device = '';
+  const dupes = new Set(devs.map((d) => d.panelName).filter((n, i, a) => a.indexOf(n) !== i));
+  setOptions($('#f-device'), [['', `All devices (${devs.length})`], ...devs.map((d) => [String(d.id),
+    `${f.location ? '' : `${locationName(d)} › `}${d.panelName}${dupes.has(d.panelName) ? ` (${d.deviceId})` : ''}`])]);
+  $('#f-device').value = f.device;
+
+  const names = new Set();
+  for (const d of devs) {
+    if (f.device && String(d.id) !== f.device) continue;
+    for (const r of d.relays) names.add(r.name || `Relay ${r.relayNo}`);
+  }
+  setOptions($('#f-relay-list'), [...names].sort((a, b) => a.localeCompare(b)).map((n) => [n, '']));
+  $('#f-relay').value = f.relay;
+  $('#f-clear').disabled = !f.location && !f.device && !f.relay;
+}
+
 function highlight(el, query) {
   const text = el.dataset.text ?? el.textContent;
   const i = query ? text.toLowerCase().indexOf(query) : -1;
@@ -385,30 +437,48 @@ function highlight(el, query) {
   el.replaceChildren(text.slice(0, i), h('mark', { text: text.slice(i, i + query.length) }), text.slice(i + query.length));
 }
 
+// Does a relay match the typed text? Every word must match the relay's name or number;
+// a number matches whole numbers only ("3" finds relay 3, not 13 or 23).
+function relayMatches(r, tokens) {
+  const words = `${r.name || ''} r${r.relayNo} relay ${r.relayNo}`.toLowerCase();
+  return tokens.every((t) => (/^\d+$/.test(t) ? new RegExp(`(^|\\D)${t}(\\D|$)`).test(words) : words.includes(t)));
+}
+
 function applySearch() {
-  const q = state.query.trim().toLowerCase();
+  refreshFinder();
+  const f = state.filter;
+  const q = f.relay.trim().toLowerCase();
   const tokens = q.split(/\s+/).filter(Boolean);
   let matches = 0;
+  let total = 0;
   for (const [id, p] of state.panels) {
     const d = state.devices.get(id);
     if (!d) continue;
+    const inScope = (!f.location || locationName(d) === f.location) && (!f.device || String(id) === f.device);
     let visible = 0;
     for (const r of d.relays) {
+      total++;
       const el = p.relays.get(r.relayNo);
-      const words = `${r.name} r${r.relayNo} relay ${r.relayNo} ${d.panelName} ${locationName(d)}`.toLowerCase();
-      const hay = `${words} ${d.deviceId.toLowerCase()}`;
-      // A number matches whole numbers only ("3" finds relay 3, not 13, 23 or the hex in a device ID).
-      const ok = tokens.every((t) => (/^\d+$/.test(t) ? new RegExp(`(^|\\D)${t}(\\D|$)`).test(words) : hay.includes(t)));
+      const ok = inScope && relayMatches(r, tokens);
       el.li.hidden = !ok;
       el.li.classList.toggle('match', ok && tokens.length > 0);
-      highlight(el.nameEl, tokens.length === 1 ? tokens[0] : '');
+      highlight(el.nameEl, ok && tokens.length === 1 ? tokens[0] : '');
       if (ok) visible++;
     }
-    p.el.hidden = visible === 0;
+    // A chosen device stays visible even if it has no matching relay, so the "no match" is obvious.
+    p.el.hidden = !inScope || (visible === 0 && !(f.device && tokens.length));
     matches += visible;
   }
   $$('.location').forEach((s) => { s.hidden = !$$('.panel-wrap', s).some((w) => !w.hidden); });
-  $('#search-count').textContent = tokens.length ? `${matches} relay${matches === 1 ? '' : 's'} found` : '';
+  const active = f.location || f.device || tokens.length;
+  $('#search-count').textContent = active ? `Showing ${matches} of ${total} relay${total === 1 ? '' : 's'}` : '';
+  $('#no-match').hidden = !(active && matches === 0 && state.devices.size > 0);
+}
+
+function setFilter(patch) {
+  Object.assign(state.filter, patch);
+  saveFilter();
+  applySearch();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -559,20 +629,31 @@ $('#logout').addEventListener('click', async () => {
   showLogin();
 });
 
-$('#search').addEventListener('input', (e) => { state.query = e.target.value; applySearch(); });
-$('#search').addEventListener('keydown', (e) => {
+$('#f-location').addEventListener('change', (e) => setFilter({ location: e.target.value, device: '' }));
+$('#f-device').addEventListener('change', (e) => {
+  const d = state.devices.get(Number(e.target.value)) ?? state.devices.get(e.target.value);
+  // Picking a device narrows the location to its block too, so the next step lists its relays.
+  setFilter({ device: e.target.value, ...(d ? { location: locationName(d) } : {}) });
+});
+$('#f-relay').addEventListener('input', (e) => setFilter({ relay: e.target.value }));
+$('#f-relay').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
     e.preventDefault();
     const first = $$('.relay').find((li) => !li.hidden && !li.closest('[hidden]'));
     first?.querySelector('.switch')?.focus();
-  } else if (e.key === 'Escape') {
-    e.target.value = ''; state.query = ''; applySearch();
+  } else if (e.key === 'Escape' && e.target.value) {
+    e.preventDefault();
+    setFilter({ relay: '' });
   }
+});
+$('#f-clear').addEventListener('click', () => {
+  setFilter({ location: '', device: '', relay: '' });
+  $('#f-location').focus();
 });
 document.addEventListener('keydown', (e) => {
   if (e.key === '/' && !['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName) && !$('#view-dashboard').hidden) {
     e.preventDefault();
-    $('#search').focus();
+    $('#f-relay').focus();
   }
 });
 
