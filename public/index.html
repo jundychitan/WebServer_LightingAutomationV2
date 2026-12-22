@@ -80,6 +80,13 @@
                      autocomplete="off" aria-describedby="search-count">
               <datalist id="f-relay-list"></datalist>
             </div>
+            <div class="field match">
+              <label for="f-match">Match</label>
+              <select id="f-match">
+                <option value="word">Whole word</option>
+                <option value="part">Any part of word</option>
+              </select>
+            </div>
             <button id="f-clear" class="btn" type="button">Clear</button>
             <span id="search-count" class="muted" aria-live="polite"></span>
           </div>
@@ -96,13 +103,28 @@
       <section id="view-history" data-view-panel="history" aria-labelledby="hist-title" hidden>
         <h1 id="hist-title">Relay history</h1>
         <form id="history-form" class="filters card">
-          <div>
-            <label for="h-device">Panel</label>
-            <select id="h-device" name="device"><option value="">All panels</option></select>
-          </div>
-          <div>
-            <label for="h-relay">Relay #</label>
-            <input id="h-relay" name="relay" type="number" min="1" max="32" inputmode="numeric">
+          <div class="finder" role="search" aria-label="Find relay history">
+            <div class="field">
+              <label for="h-location">Location</label>
+              <select id="h-location"></select>
+            </div>
+            <div class="field">
+              <label for="h-device">Device</label>
+              <select id="h-device"></select>
+            </div>
+            <div class="field grow">
+              <label for="h-relay">Relay</label>
+              <input id="h-relay" type="search" list="h-relay-list" placeholder="Name or number" autocomplete="off">
+              <datalist id="h-relay-list"></datalist>
+            </div>
+            <div class="field match">
+              <label for="h-match">Match</label>
+              <select id="h-match">
+                <option value="word">Whole word</option>
+                <option value="part">Any part of word</option>
+              </select>
+            </div>
+            <button id="h-clear" class="btn" type="button">Clear</button>
           </div>
           <div>
             <label for="h-origin">Origin</label>

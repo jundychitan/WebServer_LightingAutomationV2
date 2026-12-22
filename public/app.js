@@ -1,4 +1,6 @@
 // Lighting Automation Portal: browser client (no build step, no external resources).
+import { matchRanges, relayLabel, relayMatches } from './relay-match.js';
+
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
@@ -28,7 +30,6 @@ const state = {
   devices: new Map(), // id -> device DTO
   panels: new Map(), // id -> { el, sig, relays: Map<no, {...}> }
   pending: new Map(), // "id:relay" -> { target, timer }
-  filter: loadFilter(), // drill-down: { location, device, relay }
   stream: null,
   historyNext: null,
 };
@@ -112,7 +113,7 @@ function route() {
     if (a.dataset.view === view) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   });
-  if (view === 'history') { fillDeviceFilter(); loadHistory(true); }
+  if (view === 'history') { loadHistoryOptions(); loadHistory(true); }
   if (view === 'users') loadUsers();
   document.title = `${view[0].toUpperCase()}${view.slice(1)} · Lighting Automation Portal`;
 }
@@ -383,102 +384,159 @@ async function toggleRelay(id, relayNo) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Relay finder: drill down by location, then device (panel), then relay name or number.
-function loadFilter() {
+// Relay finder: drill down by Location -> Device -> Relay (name or number), with a whole-word or
+// any-part match. The same component drives the dashboard and the history page; the match rule
+// itself is shared with the server (relay-match.js).
+const UNASSIGNED = 'Unassigned location';
+
+/**
+ * @param {object} o
+ * @param {string} o.prefix      element id prefix ('f' or 'h'): <prefix>-location, -device, -relay,
+ *                               -relay-list, -match, -clear
+ * @param {string} o.storageKey  sessionStorage key (the filter is remembered per browser tab)
+ * @param {() => Array<{loc: string|null, dev: string, devLabel: string, relayNo: number, relayName: string|null}>} o.entries
+ * @param {(filter: object) => void} o.onChange
+ */
+function makeFinder({ prefix, storageKey, entries, onChange }) {
+  const el = (k) => $(`#${prefix}-${k}`);
+  const empty = { location: '', device: '', relay: '', match: 'word' };
+  let filter = { ...empty };
   try {
-    const f = JSON.parse(sessionStorage.getItem('relayFilter') || '{}');
-    return { location: String(f.location ?? ''), device: String(f.device ?? ''), relay: String(f.relay ?? '') };
-  } catch { return { location: '', device: '', relay: '' }; }
-}
-function saveFilter() {
-  try { sessionStorage.setItem('relayFilter', JSON.stringify(state.filter)); } catch { /* private mode */ }
-}
+    const f = JSON.parse(sessionStorage.getItem(storageKey) || '{}');
+    for (const k of Object.keys(empty)) if (typeof f[k] === 'string') filter[k] = f[k];
+    if (!['word', 'part'].includes(filter.match)) filter.match = 'word';
+  } catch { /* nothing saved */ }
 
-const devicesInScope = () => [...state.devices.values()]
-  .filter((d) => !state.filter.location || locationName(d) === state.filter.location);
+  // Location option values: '' = all, 'L:<name>' = that location, 'L:' = no location recorded.
+  const locKey = (loc) => `L:${loc?.trim() ?? ''}`;
+  const locLabel = (key) => key.slice(2) || UNASSIGNED;
 
-function setOptions(select, options) {
-  // Rebuild only when the list changed, so an open drop-down is not disturbed by live updates.
-  const sig = JSON.stringify(options);
-  if (select.dataset.sig === sig) return;
-  select.dataset.sig = sig;
-  select.replaceChildren(...options.map(([value, label]) => h('option', { value, text: label })));
-}
-
-function refreshFinder() {
-  const f = state.filter;
-  const locs = [...new Set([...state.devices.values()].map(locationName))].sort((a, b) => a.localeCompare(b));
-  if (f.location && !locs.includes(f.location)) f.location = '';
-  setOptions($('#f-location'), [['', `All locations (${locs.length})`], ...locs.map((l) => [l, l])]);
-  $('#f-location').value = f.location;
-
-  const devs = devicesInScope().sort((a, b) =>
-    locationName(a).localeCompare(locationName(b)) || a.panelName.localeCompare(b.panelName));
-  if (f.device && !devs.some((d) => String(d.id) === f.device)) f.device = '';
-  const dupes = new Set(devs.map((d) => d.panelName).filter((n, i, a) => a.indexOf(n) !== i));
-  setOptions($('#f-device'), [['', `All devices (${devs.length})`], ...devs.map((d) => [String(d.id),
-    `${f.location ? '' : `${locationName(d)} › `}${d.panelName}${dupes.has(d.panelName) ? ` (${d.deviceId})` : ''}`])]);
-  $('#f-device').value = f.device;
-
-  const names = new Set();
-  for (const d of devs) {
-    if (f.device && String(d.id) !== f.device) continue;
-    for (const r of d.relays) names.add(r.name || `Relay ${r.relayNo}`);
+  function setOptions(select, options) {
+    // Rebuild only when the list changed, so an open drop-down is not disturbed by live updates.
+    const sig = JSON.stringify(options);
+    if (select.dataset.sig === sig) return;
+    select.dataset.sig = sig;
+    select.replaceChildren(...options.map(([value, label]) => h('option', { value, text: label })));
   }
-  setOptions($('#f-relay-list'), [...names].sort((a, b) => a.localeCompare(b)).map((n) => [n, '']));
-  $('#f-relay').value = f.relay;
-  $('#f-clear').disabled = !f.location && !f.device && !f.relay;
+
+  function refresh() {
+    const all = entries();
+    const locs = [...new Set(all.map((e) => locKey(e.loc)))]
+      .sort((a, b) => (a === 'L:') - (b === 'L:') || locLabel(a).localeCompare(locLabel(b)));
+    if (filter.location && !locs.includes(filter.location)) filter.location = '';
+    setOptions(el('location'), [['', `All locations (${locs.length})`], ...locs.map((k) => [k, locLabel(k)])]);
+    el('location').value = filter.location;
+
+    const inLoc = all.filter((e) => !filter.location || locKey(e.loc) === filter.location);
+    const devs = new Map();
+    for (const e of inLoc) {
+      const label = `${filter.location ? '' : `${e.loc?.trim() || UNASSIGNED} › `}${e.devLabel}`;
+      if (!devs.has(e.dev)) devs.set(e.dev, new Set());
+      devs.get(e.dev).add(label);
+    }
+    if (filter.device && !devs.has(filter.device)) filter.device = '';
+    const devOpts = [...devs].map(([dev, labels]) => [dev, [...labels].sort().join(' / ')])
+      .sort((a, b) => a[1].localeCompare(b[1]));
+    const dupes = new Set(devOpts.map((o) => o[1]).filter((n, i, a) => a.indexOf(n) !== i));
+    setOptions(el('device'), [['', `All devices (${devOpts.length})`],
+      ...devOpts.map(([dev, label]) => [dev, dupes.has(label) ? `${label} (#${dev})` : label])]);
+    el('device').value = filter.device;
+
+    const names = new Set(inLoc.filter((e) => !filter.device || e.dev === filter.device)
+      .map((e) => relayLabel(e.relayName, e.relayNo)));
+    setOptions(el('relay-list'), [...names].sort((a, b) => a.localeCompare(b)).map((n) => [n, '']));
+    if (el('relay').value !== filter.relay) el('relay').value = filter.relay;
+    el('match').value = filter.match;
+    el('clear').disabled = !filter.location && !filter.device && !filter.relay.trim();
+  }
+
+  function set(patch) {
+    filter = { ...filter, ...patch };
+    try { sessionStorage.setItem(storageKey, JSON.stringify(filter)); } catch { /* private mode */ }
+    refresh();
+    onChange(filter);
+  }
+
+  el('location').addEventListener('change', (e) => set({ location: e.target.value, device: '' }));
+  el('device').addEventListener('change', (e) => {
+    // Picking a device first also narrows the location to its block (when it has only one).
+    const locs = new Set(entries().filter((x) => x.dev === e.target.value).map((x) => locKey(x.loc)));
+    set({ device: e.target.value, ...(e.target.value && locs.size === 1 ? { location: [...locs][0] } : {}) });
+  });
+  el('relay').addEventListener('input', (e) => set({ relay: e.target.value }));
+  el('relay').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && e.target.value) { e.preventDefault(); set({ relay: '' }); }
+  });
+  el('match').addEventListener('change', (e) => set({ match: e.target.value }));
+  el('clear').addEventListener('click', () => { set({ location: '', device: '', relay: '' }); el('location').focus(); });
+
+  return {
+    get filter() { return filter; },
+    refresh,
+    /** Does a relay row pass the finder? */
+    matches(loc, dev, relayNo, relayName) {
+      return (!filter.location || locKey(loc) === filter.location)
+        && (!filter.device || dev === filter.device)
+        && relayMatches(relayName, relayNo, filter.relay, filter.match);
+    },
+    get active() { return !!(filter.location || filter.device || filter.relay.trim()); },
+    /** Location for the server: { location } or { unassigned: true } or {}. */
+    locationParam() {
+      if (!filter.location) return {};
+      return filter.location === 'L:' ? { unassigned: true } : { location: filter.location.slice(2) };
+    },
+  };
 }
 
-function highlight(el, query) {
-  const text = el.dataset.text ?? el.textContent;
-  const i = query ? text.toLowerCase().indexOf(query) : -1;
-  if (i < 0) { el.textContent = text; return; }
-  el.replaceChildren(text.slice(0, i), h('mark', { text: text.slice(i, i + query.length) }), text.slice(i + query.length));
+/** Show `text` in `el`, with the parts matching the current relay search marked. */
+function showMatches(el, text, filter) {
+  const ranges = filter ? matchRanges(text, filter.relay, filter.match) : [];
+  if (!ranges.length) { el.textContent = text; return; }
+  const parts = [];
+  let at = 0;
+  for (const [a, b] of ranges) {
+    parts.push(text.slice(at, a), h('mark', { text: text.slice(a, b) }));
+    at = b;
+  }
+  parts.push(text.slice(at));
+  el.replaceChildren(...parts);
 }
 
-// Does a relay match the typed text? Every word must match the relay's name or number;
-// a number matches whole numbers only ("3" finds relay 3, not 13 or 23).
-function relayMatches(r, tokens) {
-  const words = `${r.name || ''} r${r.relayNo} relay ${r.relayNo}`.toLowerCase();
-  return tokens.every((t) => (/^\d+$/.test(t) ? new RegExp(`(^|\\D)${t}(\\D|$)`).test(words) : words.includes(t)));
-}
+const dashFinder = makeFinder({
+  prefix: 'f',
+  storageKey: 'relayFilter',
+  entries: () => [...state.devices.values()].flatMap((d) => d.relays.map((r) => ({
+    loc: d.location, dev: String(d.id), devLabel: d.panelName, relayNo: r.relayNo, relayName: r.name,
+  }))),
+  onChange: () => applySearch(),
+});
 
 function applySearch() {
-  refreshFinder();
-  const f = state.filter;
-  const q = f.relay.trim().toLowerCase();
-  const tokens = q.split(/\s+/).filter(Boolean);
+  dashFinder.refresh();
+  const f = dashFinder.filter;
+  const hasText = !!f.relay.trim();
   let matches = 0;
   let total = 0;
   for (const [id, p] of state.panels) {
     const d = state.devices.get(id);
     if (!d) continue;
-    const inScope = (!f.location || locationName(d) === f.location) && (!f.device || String(id) === f.device);
     let visible = 0;
     for (const r of d.relays) {
       total++;
       const el = p.relays.get(r.relayNo);
-      const ok = inScope && relayMatches(r, tokens);
+      const ok = dashFinder.matches(d.location, String(id), r.relayNo, r.name);
       el.li.hidden = !ok;
-      el.li.classList.toggle('match', ok && tokens.length > 0);
-      highlight(el.nameEl, ok && tokens.length === 1 ? tokens[0] : '');
+      el.li.classList.toggle('match', ok && hasText);
+      showMatches(el.nameEl, el.nameEl.dataset.text ?? el.nameEl.textContent, ok && hasText ? f : null);
       if (ok) visible++;
     }
-    // A chosen device stays visible even if it has no matching relay, so the "no match" is obvious.
-    p.el.hidden = !inScope || (visible === 0 && !(f.device && tokens.length));
+    // A chosen device stays visible even with no matching relay, so the "no match" is obvious.
+    p.el.hidden = visible === 0 && !(String(id) === f.device && hasText);
     matches += visible;
   }
   $$('.location').forEach((s) => { s.hidden = !$$('.panel-wrap', s).some((w) => !w.hidden); });
-  const active = f.location || f.device || tokens.length;
-  $('#search-count').textContent = active ? `Showing ${matches} of ${total} relay${total === 1 ? '' : 's'}` : '';
-  $('#no-match').hidden = !(active && matches === 0 && state.devices.size > 0);
-}
-
-function setFilter(patch) {
-  Object.assign(state.filter, patch);
-  saveFilter();
-  applySearch();
+  $('#search-count').textContent = dashFinder.active ? `Showing ${matches} of ${total} relay${total === 1 ? '' : 's'}` : '';
+  $('#no-match').hidden = !(dashFinder.active && matches === 0 && state.devices.size > 0);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -513,24 +571,63 @@ function confirmDelete(id) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// History
-function fillDeviceFilter() {
-  const sel = $('#h-device');
-  const cur = sel.value;
-  sel.replaceChildren(h('option', { value: '', text: 'All panels' }),
-    ...[...state.devices.values()]
-      .sort((a, b) => `${locationName(a)} ${a.panelName}`.localeCompare(`${locationName(b)} ${b.panelName}`))
-      .map((d) => h('option', { value: d.id, text: `${locationName(d)} · ${d.panelName}` })));
-  sel.value = cur;
+// History: the same Location -> Device -> Relay finder as the dashboard, applied by the server
+// (so paging and the CSV export cover exactly what is shown). The menus list what has been recorded,
+// including deleted devices and old names/locations.
+state.historyOptions = { devices: [], relays: [] };
+
+const histFinder = makeFinder({
+  prefix: 'h',
+  storageKey: 'historyFilter',
+  entries: () => {
+    const names = new Map(state.historyOptions.devices.map((d) =>
+      [d.id, d.deleted ? `${d.panelName} (deleted)` : d.panelName]));
+    return state.historyOptions.relays.map((r) => ({
+      loc: r.location, dev: String(r.device), devLabel: names.get(r.device) ?? `#${r.device}`,
+      relayNo: r.relayNo, relayName: r.relayName,
+    }));
+  },
+  onChange: () => scheduleHistory(),
+});
+
+async function loadHistoryOptions() {
+  try {
+    state.historyOptions = await api('GET', '/api/history/options');
+    histFinder.refresh();
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
+
+let historyTimer = null;
+function scheduleHistory() {
+  clearTimeout(historyTimer);
+  historyTimer = setTimeout(() => loadHistory(true), 250);
 }
 
 function historyParams() {
   const f = new FormData($('#history-form'));
   const p = new URLSearchParams();
-  for (const k of ['device', 'relay', 'origin']) if (f.get(k)) p.set(k, f.get(k));
+  const hf = histFinder.filter;
+  const loc = histFinder.locationParam();
+  if (loc.location) p.set('location', loc.location);
+  if (loc.unassigned) p.set('unassigned', '1');
+  if (hf.device) p.set('device', hf.device);
+  if (hf.relay.trim()) { p.set('q', hf.relay.trim()); p.set('match', hf.match); }
+  if (f.get('origin')) p.set('origin', f.get('origin'));
   for (const k of ['from', 'to']) if (f.get(k)) p.set(k, new Date(f.get(k)).toISOString());
   if (f.get('baseline')) p.set('baseline', '1');
   return p;
+}
+
+function relayCell(e) {
+  const td = h('td', {}, `${e.relayNo}`);
+  if (e.relayName) {
+    const name = h('span');
+    showMatches(name, e.relayName, histFinder.filter.relay.trim() ? histFinder.filter : null);
+    td.append(' · ', name);
+  }
+  return td;
 }
 
 function historyRow(e) {
@@ -543,20 +640,24 @@ function historyRow(e) {
     h('td', { text: fmtTime(e.occurredAt) }),
     h('td', { text: e.location || '—' }),
     h('td', {}, e.panelName, e.deviceDeleted ? h('span', { class: 'tag', text: ' deleted' }) : null),
-    h('td', { text: `${e.relayNo}${e.relayName ? ` · ${e.relayName}` : ''}` }),
+    relayCell(e),
     h('td', {}, h('span', { class: `state ${e.state === 'ON' ? 'on' : 'off'}`, text: e.state }),
       e.baseline ? h('span', { class: 'tag', text: ' initial' }) : null),
     h('td', { text: e.origin === 'portal' ? 'Portal' : 'Device' }),
     h('td', { class: 'muted', text: detail.join(' · ') }));
 }
 
+let historySeq = 0;
 async function loadHistory(reset) {
+  clearTimeout(historyTimer);
   const p = historyParams();
+  const seq = ++historySeq;
   $('#h-csv').href = `/api/history.csv?${p}`;
   if (!reset && state.historyNext) p.set('before', state.historyNext);
   p.set('limit', '100');
   try {
     const { events, nextBefore } = await api('GET', `/api/history?${p}`);
+    if (seq !== historySeq) return; // a newer search has started
     const body = $('#history-body');
     if (reset) body.replaceChildren();
     body.append(...events.map(historyRow));
@@ -570,8 +671,21 @@ async function loadHistory(reset) {
 
 function onLiveHistoryEvent(e) {
   if ($('#view-history').hidden || !e) return;
-  const p = historyParams();
-  if ([...p.keys()].length) return; // filtered view: user can re-apply
+  // Keep the menus complete (a new device, relay name or location may have appeared).
+  const o = state.historyOptions;
+  if (!o.devices.some((d) => d.id === e.devicePk)) {
+    o.devices.push({ id: e.devicePk, deviceId: e.deviceId, panelName: e.panelName, deleted: e.deviceDeleted });
+  }
+  const loc = e.location?.trim() || null;
+  if (!o.relays.some((r) => r.device === e.devicePk && r.location === loc && r.relayNo === e.relayNo && r.relayName === e.relayName)) {
+    o.relays.push({ device: e.devicePk, location: loc, relayNo: e.relayNo, relayName: e.relayName });
+  }
+  histFinder.refresh();
+  // Prepend it only when it passes the current filters; date and origin filters wait for Apply.
+  const f = new FormData($('#history-form'));
+  if (f.get('origin') || f.get('from') || f.get('to')) return;
+  if (e.baseline && !f.get('baseline')) return;
+  if (!histFinder.matches(e.location, String(e.devicePk), e.relayNo, e.relayName)) return;
   $('#history-body').prepend(historyRow(e));
   $('#history-empty').hidden = true;
 }
@@ -629,26 +743,12 @@ $('#logout').addEventListener('click', async () => {
   showLogin();
 });
 
-$('#f-location').addEventListener('change', (e) => setFilter({ location: e.target.value, device: '' }));
-$('#f-device').addEventListener('change', (e) => {
-  const d = state.devices.get(Number(e.target.value)) ?? state.devices.get(e.target.value);
-  // Picking a device narrows the location to its block too, so the next step lists its relays.
-  setFilter({ device: e.target.value, ...(d ? { location: locationName(d) } : {}) });
-});
-$('#f-relay').addEventListener('input', (e) => setFilter({ relay: e.target.value }));
 $('#f-relay').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
     e.preventDefault();
     const first = $$('.relay').find((li) => !li.hidden && !li.closest('[hidden]'));
     first?.querySelector('.switch')?.focus();
-  } else if (e.key === 'Escape' && e.target.value) {
-    e.preventDefault();
-    setFilter({ relay: '' });
   }
-});
-$('#f-clear').addEventListener('click', () => {
-  setFilter({ location: '', device: '', relay: '' });
-  $('#f-location').focus();
 });
 document.addEventListener('keydown', (e) => {
   if (e.key === '/' && !['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName) && !$('#view-dashboard').hidden) {
@@ -658,7 +758,10 @@ document.addEventListener('keydown', (e) => {
 });
 
 $('#history-form').addEventListener('submit', (e) => { e.preventDefault(); loadHistory(true); });
-$('#history-form').addEventListener('change', () => { $('#h-csv').href = `/api/history.csv?${historyParams()}`; });
+$('#history-form').addEventListener('change', (e) => {
+  $('#h-csv').href = `/api/history.csv?${historyParams()}`;
+  if (!e.target.closest('.finder')) scheduleHistory(); // the finder schedules its own search
+});
 $('#history-more').addEventListener('click', () => loadHistory(false));
 
 $('#user-form').addEventListener('submit', async (e) => {

@@ -188,6 +188,54 @@ describe('history', () => {
     expect(lines[1]).toContain(',Basement,Panel A,relay-a1b2c3,1,Light 1,ON,device,schedule,');
   });
 
+  it('filters by location, device and relay text (whole word or any part), in pages and CSV', async () => {
+    const cookie = await login('bob', 'userpass1');
+    const names = Array.from({ length: 32 }, (_, i) => `Circuit ${i + 1}`);
+    names[4] = 'Lobby Lights';
+    const pkA = enroll({ names });
+    const B = 'relay-ffee01';
+    ctx.ingest.handle(`tele/${B}/heartbeat`, heartbeat({ id: B, name: 'Roof DB', location: 'Roof', names }));
+    ctx.ingest.handle(`tele/nolocation1/heartbeat`, heartbeat({ id: 'nolocation1', name: 'Spare', location: '', names }));
+    for (const n of [3, 5, 13]) {
+      ctx.ingest.handle(`stat/${ID}/relay/${n}`, 'ON');
+      ctx.ingest.handle(`stat/${B}/relay/${n}`, 'ON');
+    }
+    ctx.ingest.handle(`stat/nolocation1/relay/3`, 'ON');
+    const get = async (q: string) => {
+      const r = await app.inject({ url: `/api/history?${q}`, headers: { cookie } });
+      expect(r.statusCode, r.body).toBe(200);
+      return (r.json().events as { panelName: string; relayNo: number; location: string | null }[]);
+    };
+    const nos = (ev: { relayNo: number }[]) => [...new Set(ev.map((e) => e.relayNo))].sort((a, b) => a - b);
+
+    expect(new Set((await get('location=Roof')).map((e) => e.panelName))).toEqual(new Set(['Roof DB']));
+    expect(new Set((await get('unassigned=1')).map((e) => e.panelName))).toEqual(new Set(['Spare']));
+    expect(nos(await get(`device=${pkA}&q=3`))).toEqual([3]); // whole word is the default
+    expect(nos(await get(`device=${pkA}&q=3&match=part`))).toEqual([3, 13]);
+    expect(await get(`device=${pkA}&q=lob&match=word`)).toHaveLength(0);
+    expect(nos(await get(`device=${pkA}&q=lob&match=part`))).toEqual([5]);
+    expect(nos(await get('location=Basement&q=lobby lights'))).toEqual([5]);
+    expect((await get('location=Roof&q=3&match=part')).every((e) => e.location === 'Roof')).toBe(true);
+
+    // Paging stays exact with the text filter applied in SQL.
+    const p1 = (await app.inject({ url: '/api/history?q=3&match=part&limit=2', headers: { cookie } })).json();
+    const p2 = (await app.inject({ url: `/api/history?q=3&match=part&limit=10&before=${p1.nextBefore}`, headers: { cookie } })).json();
+    expect(p1.events.length + p2.events.length).toBe(5); // 3 and 13 on A and B, 3 on Spare
+
+    const csv = await app.inject({ url: '/api/history.csv?location=Roof&q=13', headers: { cookie } });
+    const lines = csv.body.trim().split('\r\n');
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toContain(',Roof,Roof DB,relay-ffee01,13,Circuit 13,ON,');
+
+    expect((await app.inject({ url: '/api/history?match=fuzzy', headers: { cookie } })).statusCode).toBe(400);
+
+    const opts = (await app.inject({ url: '/api/history/options', headers: { cookie } })).json();
+    expect(opts.devices.map((d: { panelName: string }) => d.panelName).sort()).toEqual(['Panel A', 'Roof DB', 'Spare']);
+    expect(opts.relays).toContainEqual({ device: pkA, location: 'Basement', relayNo: 5, relayName: 'Lobby Lights' });
+    expect(opts.relays.some((r: { location: string | null }) => r.location === null)).toBe(true);
+    expect((await app.inject({ url: '/api/history/options' })).statusCode).toBe(401);
+  });
+
   it('CSV neutralises formula injection in device-supplied names', async () => {
     const cookie = await login('bob', 'userpass1');
     enroll({ names: ['=HYPERLINK("x")'] });

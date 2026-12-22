@@ -146,6 +146,7 @@ main:focus { outline: none; }
 .finder { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .5rem .75rem; flex: 1 1 520px; }
 .finder .field { display: flex; flex-direction: column; gap: .2rem; flex: 1 1 160px; min-width: 0; }
 .finder .field.grow { flex: 2 1 200px; }
+.finder .field.match { flex: 0 1 170px; }
 .finder label { font-size: .8rem; font-weight: 600; color: var(--muted); }
 .finder select, .finder input { width: 100%; min-width: 0; }
 .finder #search-count { flex-basis: 100%; font-size: .85rem; }
@@ -198,7 +199,7 @@ main:focus { outline: none; }
 .relay.on .sym { color: var(--on); }
 .relay-name { min-width: 0; }
 .relay-name .n { font-weight: 600; overflow-wrap: anywhere; }
-.relay-name mark { background: var(--on-bg); color: inherit; border-radius: 2px; }
+.relay-name mark, table.data mark { background: var(--on-bg); color: inherit; border-radius: 2px; }
 
 /* Relay switch (role="switch"): text + shape, not colour alone */
 /* OFF: knob left; ON: knob right. */
@@ -227,6 +228,7 @@ main:focus { outline: none; }
 /* History */
 .filters { display: flex; flex-wrap: wrap; gap: .75rem 1rem; align-items: flex-end; margin-bottom: 1rem; }
 .filters > div { display: grid; gap: .2rem; }
+.filters > .finder { display: flex; flex: 1 1 100%; }
 .filters .check { display: flex; align-items: center; gap: .4rem; min-height: 2.25rem; }
 .filter-actions { display: flex !important; gap: .5rem; }
 .table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }

@@ -2,15 +2,13 @@ import Fastify, { type FastifyBaseLogger, type FastifyInstance, type FastifyRepl
 import fastifyCookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import { Readable } from 'node:stream';
-import { dirname, resolve } from 'node:path';
-import { existsSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { z, ZodError } from 'zod';
 import type { AuthService, User } from '../auth.js';
 import { MIN_PASSWORD, USERNAME_RE } from '../auth.js';
 import type { Bus, BusEvent } from '../bus.js';
 import { ServiceError, type CommandService } from '../commands.js';
 import type { DeviceStore } from '../devices.js';
+import { PUBLIC_DIR } from '../relayMatch.js';
 import { historyCsv, type HistoryQuery, type HistoryStore } from '../history.js';
 
 declare module 'fastify' {
@@ -30,14 +28,16 @@ export interface AppDeps {
 }
 
 const COOKIE = 'sid';
-const here = dirname(fileURLToPath(import.meta.url));
-const PUBLIC_DIR = [resolve(here, '../../public'), resolve(here, '../../../public')].find((p) => existsSync(p))!;
 
 const idParam = z.object({ id: z.coerce.number().int().positive() });
 const relayParam = idParam.extend({ relay: z.coerce.number().int().min(1).max(32) });
 const password = z.string().min(MIN_PASSWORD, `Password must be at least ${MIN_PASSWORD} characters`).max(128);
 
 const historyQuery = z.object({
+  location: z.string().max(200).optional(),
+  unassigned: z.enum(['0', '1']).optional(),
+  q: z.string().max(200).optional(),
+  match: z.enum(['word', 'part']).optional(),
   device: z.coerce.number().int().positive().optional(),
   relay: z.coerce.number().int().min(1).max(32).optional(),
   origin: z.enum(['device', 'portal']).optional(),
@@ -58,8 +58,12 @@ function parseTime(s: string | undefined, name: string): number | undefined {
 function toHistoryQuery(raw: unknown): HistoryQuery {
   const q = historyQuery.parse(raw);
   return {
+    location: q.location || undefined,
+    unassigned: q.unassigned === '1',
     devicePk: q.device,
     relayNo: q.relay,
+    relayText: q.q,
+    match: q.match,
     origin: q.origin,
     from: parseTime(q.from, 'from'),
     to: parseTime(q.to, 'to'),
@@ -185,6 +189,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const last = events[events.length - 1];
     return { events, nextBefore: events.length === limit && last ? last.id : null };
   });
+
+  app.get('/api/history/options', { preHandler: requireUser }, async () => history.options());
 
   app.get('/api/history.csv', { preHandler: requireUser }, async (req, reply) => {
     const q = toHistoryQuery(req.query);
