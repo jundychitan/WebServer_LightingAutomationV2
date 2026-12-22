@@ -37,6 +37,7 @@ const state = {
   schedClock: null, // { timeZone, utcOffset, now, graceS } of the server
   schedFilter: sessionStorage.getItem('schedFilter') || '',
   serverClock: null, // { timeZone, utcOffset, skew: server minus browser clock (ms), syncedAt }
+  relayPage: new Map(), // device id -> current page of its relay list (1-based)
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -315,9 +316,11 @@ function buildPanel(d) {
       meta, boards, actions),
     staleNote,
     meter,
-    list);
+    list,
+    // Relay pages (shown when the panel lists more relays than the smallest page size).
+    h('div', { class: 'pager', hidden: true }));
   const wrap = h('div', { class: 'panel-wrap', 'data-device': d.id }, panelEl);
-  const p = { el: wrap, panelEl, sig: panelSig(d), statusPill, meta, boards, staleNote, meter, del, refresh, web, sched, relays, title: $(`#${titleId}`, panelEl) };
+  const p = { el: wrap, panelEl, pager: $('.pager', panelEl), sig: panelSig(d), statusPill, meta, boards, staleNote, meter, del, refresh, web, sched, relays, title: $(`#${titleId}`, panelEl) };
   state.panels.set(d.id, p);
   updatePanel(d, p);
   return wrap;
@@ -543,8 +546,87 @@ const dashFinder = makeFinder({
   entries: () => [...state.devices.values()].flatMap((d) => d.relays.map((r) => ({
     loc: d.location, dev: String(d.id), devLabel: d.panelName, relayNo: r.relayNo, relayName: r.name,
   }))),
-  onChange: () => applySearch(),
+  onChange: () => { state.relayPage.clear(); applySearch(); }, // a new search starts on page 1 of every panel
 });
+
+// ---------------------------------------------------------------------------------------------
+// Relay pages, per panel. The page size is remembered per device in this browser; the page itself
+// is kept while the dashboard is open and reset to 1 when the search changes.
+const PAGE_SIZES = [8, 16, 32];
+const pageSizeKey = (d) => `relayPageSize:${d.deviceId}`;
+function pageSizeOf(d) {
+  const v = localStorage.getItem(pageSizeKey(d));
+  return v === 'all' ? Infinity : PAGE_SIZES.includes(Number(v)) ? Number(v) : PAGE_SIZES[0];
+}
+
+/** Shows one page of `items` (the relays that pass the search) and renders the panel's pager. */
+function paginate(id, d, p, items, searching) {
+  const size = pageSizeOf(d);
+  const pages = Math.max(1, Math.ceil(items.length / size));
+  const page = Math.min(Math.max(1, state.relayPage.get(id) ?? 1), pages);
+  if (page !== 1) state.relayPage.set(id, page); else state.relayPage.delete(id);
+  const from = size === Infinity ? 0 : (page - 1) * size; // (0 × Infinity would be NaN)
+  items.forEach((li, i) => { li.hidden = i < from || i >= from + size; });
+
+  const pager = p.pager;
+  pager.hidden = items.length <= PAGE_SIZES[0];
+  if (pager.hidden) return;
+  const what = searching ? 'Matching relays' : 'Relays';
+  // Built once per panel; afterwards only what changed is updated, so an open "Per page" menu stays
+  // open and the range text (a live region) is announced when the page changes, not on every device update.
+  if (!p.pagerParts) {
+    const selId = `pp-${id}`;
+    const sel = h('select', { id: selId },
+      [...PAGE_SIZES.map((n) => h('option', { value: String(n), text: String(n) })), h('option', { value: 'all', text: 'All' })]);
+    sel.addEventListener('change', () => {
+      const dev = state.devices.get(id);
+      if (!dev) return;
+      localStorage.setItem(pageSizeKey(dev), sel.value);
+      // Stay on the page that holds the first relay currently shown.
+      const n = sel.value === 'all' ? Infinity : Number(sel.value);
+      state.relayPage.set(id, Math.floor((p.pagerFrom ?? 0) / n) + 1);
+      applySearch();
+    });
+    p.pagerParts = { range: h('span', { class: 'range', 'aria-live': 'polite' }), nav: h('nav'), sel };
+    pager.append(p.pagerParts.range, p.pagerParts.nav,
+      h('span', { class: 'per-page' }, h('label', { for: selId, text: 'Per page' }), sel));
+  }
+  const { range, nav, sel } = p.pagerParts;
+  p.pagerFrom = from;
+  const rangeText = `${what} ${from + 1}–${Math.min(from + size, items.length)} of ${items.length}`;
+  if (range.textContent !== rangeText) range.textContent = rangeText;
+  const sizeValue = size === Infinity ? 'all' : String(size);
+  if (sel.value !== sizeValue) sel.value = sizeValue;
+  const sig = `${page}|${pages}|${what}|${d.panelName}`;
+  if (nav.dataset.sig === sig) return;
+  nav.dataset.sig = sig;
+  nav.setAttribute('aria-label', `${what} pages of ${d.panelName}`);
+  // Keep keyboard focus on the same control when the page buttons are rebuilt.
+  const focusKey = nav.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  const go = (n) => { state.relayPage.set(id, n); applySearch(); };
+  const btn = (text, key, n, attrs = {}) => h('button', {
+    class: 'pg', type: 'button', text, 'data-key': key, disabled: n < 1 || n > pages || undefined, onclick: () => go(n), ...attrs,
+  });
+  nav.replaceChildren(
+    btn('‹', 'prev', page - 1, { 'aria-label': 'Previous page' }),
+    ...pageNumbers(page, pages).map((n) => (n === null ? h('span', { class: 'gap', text: '…', 'aria-hidden': 'true' })
+      : btn(String(n), `p${n}`, n, { 'aria-label': `Page ${n}`, 'aria-current': n === page ? 'page' : undefined }))),
+    btn('›', 'next', page + 1, { 'aria-label': 'Next page' }));
+  if (focusKey) {
+    const el = $(`[data-key="${focusKey}"]`, nav);
+    (el && !el.disabled ? el : $('[aria-current="page"]', nav))?.focus();
+  }
+}
+
+/** Page numbers to show, with null for a gap: all of them up to 7 pages, else 1 … around the current … last. */
+function pageNumbers(page, pages) {
+  if (pages <= 7) return Array.from({ length: pages }, (_, i) => i + 1);
+  const set = new Set([1, pages, page - 1, page, page + 1].filter((n) => n >= 1 && n <= pages));
+  const sorted = [...set].sort((a, b) => a - b);
+  const out = [];
+  sorted.forEach((n, i) => { if (i && n - sorted[i - 1] > 1) out.push(null); out.push(n); });
+  return out;
+}
 
 function applySearch() {
   dashFinder.refresh();
@@ -556,15 +638,16 @@ function applySearch() {
     const d = state.devices.get(id);
     if (!d) continue;
     let visible = 0;
+    const shown = []; // relays passing the search, in order: these are paged
     for (const r of d.relays) {
       total++;
       const el = p.relays.get(r.relayNo);
       const ok = dashFinder.matches(d.location, String(id), r.relayNo, r.name);
-      el.li.hidden = !ok;
       el.li.classList.toggle('match', ok && hasText);
       showMatches(el.nameEl, el.nameEl.dataset.text ?? el.nameEl.textContent, ok && hasText ? f : null);
-      if (ok) visible++;
+      if (ok) { visible++; shown.push(el.li); } else el.li.hidden = true;
     }
+    paginate(id, d, p, shown, dashFinder.active);
     // A chosen device stays visible even with no matching relay, so the "no match" is obvious.
     p.el.hidden = visible === 0 && !(String(id) === f.device && hasText);
     matches += visible;
