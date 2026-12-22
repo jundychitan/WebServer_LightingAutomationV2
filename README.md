@@ -258,8 +258,26 @@ keep running their own firmware schedules and cannot be scheduled here.
 * **Missed runs are not caught up** after a longer outage: a relay can be left in the wrong state until its next
   scheduled run or a manual switch. The **Missed** result shows which schedules were affected.
 * A scheduled change appears in **History** as a *Portal* action by "Schedule #<id> (label)", once the device confirms it.
-* Logs: `scheduled command sent` (with `lateMs`), `scheduled command not sent yet; retrying`, `scheduled run missed`,
-  `scheduled command failed`; and `schedule created/changed/deleted` with the user.
+* **Logs.** Every scheduled-run line names the schedule and the device: `scheduleId`, `label`, `deviceId` (the Tasmota
+  topic, e.g. `tasmota_D3T001`), `devicePk` (the portal's internal number), `relay`, `relayName`, `action`, and the
+  due time as `dueAt` (UTC) and `dueLocal` (server time with its offset, e.g. `2026-12-22T18:00:00+08:00`).
+
+  | Message | Level | When | Extra fields |
+  |---|---|---|---|
+  | `scheduled command sent` | info | The broker accepted the command | `commandId`, `lateMs` |
+  | `scheduled command not sent yet; retrying` | warn | Device offline or broker disconnected at the due time. Logged once per run (again only if the reason changes), not on every retry | `reason` (`device_offline`, `mqtt_disconnected`, `publish_failed`), `error`, `retryUntil` |
+  | `scheduled command failed` | warn | Gave up after `SCHEDULE_GRACE_S` of retries (`afterRetries: true`), or could not be sent at all, e.g. a deleted device (`afterRetries: false`) | `error`, `reason` |
+  | `scheduled run missed` | warn | The server was not running at the due time (more than `SCHEDULE_GRACE_S` ago) | `error` |
+
+  Example, device offline at 18:00 and still offline at 18:05:
+
+  ```
+  {"level":40,"scheduleId":2,"label":"Night","deviceId":"tasmota_D3T001","devicePk":1,"relay":1,"relayName":"Corridor","action":"OFF","dueAt":"2026-12-22T10:00:00.000Z","dueLocal":"2026-12-22T18:00:00+08:00","reason":"device_offline","error":"The device is offline; the command would not be delivered","retryUntil":"2026-12-22T18:05:00+08:00","msg":"scheduled command not sent yet; retrying"}
+  {"level":40,"scheduleId":2,"label":"Night","deviceId":"tasmota_D3T001","devicePk":1,"relay":1,"relayName":"Corridor","action":"OFF","dueAt":"2026-12-22T10:00:00.000Z","dueLocal":"2026-12-22T18:00:00+08:00","error":"Not sent: The device is offline; the command would not be delivered (gave up 5 min after the scheduled time)","afterRetries":true,"msg":"scheduled command failed"}
+  ```
+
+  Changes to schedules are logged as `schedule created`, `schedule changed` and `schedule deleted`, with the same
+  schedule and device fields and the `user`.
 
 ## Event history
 

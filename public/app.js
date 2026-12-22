@@ -879,16 +879,7 @@ function lastResult(s) {
 }
 
 function renderSchedules() {
-  const c = state.schedClock;
   const admin = state.user?.role === 'admin';
-  if (c) {
-    $('#sched-clock').replaceChildren(
-      document.createTextNode('All times are server time: '),
-      h('strong', { text: `${c.timeZone} (UTC${c.utcOffset})` }),
-      document.createTextNode(`, now ${fmtServer(serverNow(), { weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}. `),
-      h('span', { class: 'muted', text: `A run up to ${Math.round(c.graceS / 60)} min late (server restarting, device offline) is still sent; later it is recorded as missed.` }),
-    );
-  }
   // Device filter: Tasmota devices, plus deleted ones that still have schedules.
   const all = [...state.schedules.values()];
   const opts = new Map();

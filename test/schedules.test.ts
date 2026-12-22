@@ -348,3 +348,71 @@ describe('schedule API', () => {
     expect((await call('PATCH', '/api/schedules/999', admin, { enabled: true })).statusCode).toBe(404);
   });
 });
+
+describe('schedule logs', () => {
+  function capture() {
+    const lines: { level: string; msg: string; obj: Record<string, unknown> }[] = [];
+    const at = (level: string) => (obj: object | string, msg?: string) => {
+      lines.push({ level, msg: msg ?? String(obj), obj: typeof obj === 'object' ? obj as Record<string, unknown> : {} });
+    };
+    return { lines, log: { debug: at('debug'), info: at('info'), warn: at('warn'), error: at('error') } };
+  }
+  function setupLogged() {
+    const base = setup();
+    const { lines, log } = capture();
+    const store = new ScheduleStore(base.ctx.db, base.ctx.devices, base.ctx.bus, log, { timeZone: TZ, graceMs: 5 * MIN }, base.ctx.now);
+    const scheduler = new Scheduler(store, base.ctx.commands, log, 1000, base.ctx.now);
+    base.ctx.ingest.handle(`stat/${T}/POWER`, 'OFF');
+    base.ctx.db.prepare("UPDATE relays SET name = 'Corridor' WHERE device_pk = ? AND relay_no = 1").run(base.pk);
+    const at = async (t: number, alive = true) => { base.ctx.clock.t = t; if (alive) base.alive(); await scheduler.tick(); };
+    return { ...base, store, scheduler, lines, at };
+  }
+  const who = (pk: number) => ({
+    scheduleId: 1, label: 'Night', deviceId: T, devicePk: pk, relay: 1, relayName: 'Corridor', action: 'OFF',
+    dueAt: '2026-12-21T10:00:00.000Z', dueLocal: '2026-12-21T18:00:00+08:00',
+  });
+
+  it('device offline: one "retrying" warning, no repeats, then "failed" after the grace period', async () => {
+    const { ctx, pk, store, lines, at } = setupLogged();
+    store.create({ devicePk: pk, relayNo: 1, action: 'OFF', time: '18:00', days: ['mon'], label: 'Night' }, ADMIN);
+    expect(lines.at(-1)).toMatchObject({ msg: 'schedule created',
+      obj: { scheduleId: 1, deviceId: T, devicePk: pk, label: 'Night', relayName: 'Corridor', time: '18:00', days: ['mon'], user: 'admin' } });
+    ctx.ingest.handle(`tele/${T}/LWT`, 'Offline');
+    lines.length = 0;
+    for (const t of [manila(21, 18), manila(21, 18, 0, 1), manila(21, 18, 2)]) await at(t, false);
+    expect(lines).toEqual([{ level: 'warn', msg: 'scheduled command not sent yet; retrying', obj: {
+      ...who(pk), reason: 'device_offline', error: 'The device is offline; the command would not be delivered',
+      retryUntil: '2026-12-21T18:05:00+08:00' } }]);
+    await at(manila(21, 18, 5, 1), false);
+    expect(lines.at(-1)).toMatchObject({ level: 'warn', msg: 'scheduled command failed', obj: { ...who(pk), afterRetries: true } });
+    expect(String(lines.at(-1)!.obj.error)).toMatch(/^Not sent: The device is offline.*gave up 5 min/);
+    expect(lines).toHaveLength(2);
+  });
+
+  it('sent late after retrying; missed after downtime; deleted device', async () => {
+    const { ctx, pk, store, lines, at } = setupLogged();
+    store.create({ devicePk: pk, relayNo: 1, action: 'OFF', time: '18:00', days: ['mon', 'tue', 'wed'], label: 'Night' }, ADMIN);
+    ctx.ingest.handle(`tele/${T}/LWT`, 'Offline');
+    await at(manila(21, 18), false);
+    lines.length = 0;
+    await at(manila(21, 18, 1));
+    expect(lines).toEqual([{ level: 'info', msg: 'scheduled command sent', obj: { ...who(pk), commandId: 1, lateMs: 60_000 } }]);
+
+    lines.length = 0;
+    await at(manila(22, 19)); // the server was down at Tuesday 18:00
+    expect(lines).toEqual([{ level: 'warn', msg: 'scheduled run missed', obj: {
+      ...who(pk), dueAt: '2026-12-22T10:00:00.000Z', dueLocal: '2026-12-22T18:00:00+08:00',
+      error: 'Not sent: the server was not running at the scheduled time (more than 5 min ago)' } }]);
+
+    ctx.ingest.handle(`tele/${T}/LWT`, 'Offline');
+    await ctx.commands.deleteDevice(pk, ADMIN);
+    lines.length = 0;
+    await at(manila(23, 18), false);
+    expect(lines).toEqual([{ level: 'warn', msg: 'scheduled command failed', obj: {
+      ...who(pk), dueAt: '2026-12-23T10:00:00.000Z', dueLocal: '2026-12-23T18:00:00+08:00',
+      reason: 'device_not_found', error: 'Not sent: Device not found', afterRetries: false } }]);
+
+    store.remove(1, { id: 1, username: 'ann' });
+    expect(lines.at(-1)).toMatchObject({ msg: 'schedule deleted', obj: { scheduleId: 1, deviceId: T, time: '18:00', user: 'ann' } });
+  });
+});

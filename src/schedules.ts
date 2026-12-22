@@ -22,7 +22,7 @@ import type { DeviceStore } from './devices.js';
 import type { Logger } from './log.js';
 import { ServiceError, type Actor, type CommandService } from './commands.js';
 import {
-  DAY_CODES, type DayCode, daysToMask, formatOffset, formatTimeOfDay, lastOccurrence, maskToDays,
+  DAY_CODES, type DayCode, daysToMask, formatLocal, formatOffset, formatTimeOfDay, lastOccurrence, maskToDays,
   nextOccurrence, parseTimeOfDay, TIME_RE,
 } from './scheduleTime.js';
 
@@ -141,6 +141,25 @@ export class ScheduleStore {
     return { timeZone: this.opts.timeZone, utcOffset: formatOffset(now, this.opts.timeZone), now, graceS: this.opts.graceMs / 1000 };
   }
 
+  /**
+   * Who and what a log line is about: the device by its Tasmota topic (as on the dashboard) as well as the
+   * portal's internal number, and the schedule's label and relay name.
+   */
+  logContext(r: Pick<ScheduleRow, 'id' | 'label' | 'device_pk' | 'relay_no' | 'action'>): Record<string, unknown> {
+    const d = this.devices.getRow(r.device_pk);
+    const relay = this.db.prepare('SELECT name FROM relays WHERE device_pk = ? AND relay_no = ?')
+      .get(r.device_pk, r.relay_no) as { name: string | null } | undefined;
+    return {
+      scheduleId: r.id, label: r.label ?? undefined, deviceId: d?.device_id, devicePk: r.device_pk,
+      relay: r.relay_no, relayName: relay?.name?.trim() || undefined, action: r.action,
+    };
+  }
+
+  /** Due time for logs: UTC, and local in the schedules' timezone. */
+  dueContext(due: number): Record<string, string> {
+    return { dueAt: new Date(due).toISOString(), dueLocal: formatLocal(due, this.opts.timeZone) };
+  }
+
   emit(id: number): void {
     const dto = this.get(id);
     if (dto) this.bus.emit({ type: 'schedule', schedule: dto });
@@ -165,7 +184,8 @@ export class ScheduleStore {
         active_since, created_by, created_at, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(input.devicePk, input.relayNo, input.action, parseTimeOfDay(input.time), daysToMask(input.days),
         input.label || null, input.enabled === false ? 0 : 1, now, actor.username, now, actor.username, now).lastInsertRowid);
-    this.log.info({ scheduleId: id, ...input, user: actor.username }, 'schedule created');
+    this.log.info({ ...this.logContext(this.row(id)!), time: input.time, days: input.days, enabled: input.enabled !== false,
+      user: actor.username }, 'schedule created');
     this.emit(id);
     return this.get(id)!;
   }
@@ -190,7 +210,7 @@ export class ScheduleStore {
         WHERE id = ?`)
       .run(devicePk, relayNo, action, minute, days, patch.label !== undefined ? patch.label || null : r.label, enabled,
         restart ? now : r.active_since, actor.username, now, restart || !enabled ? 1 : 0, restart || !enabled ? 1 : 0, id);
-    this.log.info({ scheduleId: id, ...patch, user: actor.username }, 'schedule changed');
+    this.log.info({ ...this.logContext(this.row(id)!), changed: patch, user: actor.username }, 'schedule changed');
     this.emit(id);
     return this.get(id)!;
   }
@@ -198,8 +218,9 @@ export class ScheduleStore {
   remove(id: number, actor: Actor): void {
     const r = this.row(id);
     if (!r) throw new ServiceError(404, 'schedule_not_found', 'Schedule not found');
+    const ctx = this.logContext(r);
     this.db.prepare('DELETE FROM schedules WHERE id = ?').run(id);
-    this.log.info({ scheduleId: id, user: actor.username }, 'schedule deleted');
+    this.log.info({ ...ctx, time: formatTimeOfDay(r.minute_of_day), days: maskToDays(r.days), user: actor.username }, 'schedule deleted');
     this.bus.emit({ type: 'schedule-removed', id });
   }
 
@@ -272,7 +293,7 @@ export class Scheduler {
         try {
           await this.runOne(r);
         } catch (err) {
-          this.log.error({ err, scheduleId: r.id }, 'schedule run failed unexpectedly');
+          this.log.error({ err, ...this.store.logContext(r) }, 'schedule run failed unexpectedly');
         }
       }
     } finally {
@@ -285,7 +306,7 @@ export class Scheduler {
     const { timeZone, graceMs } = this.store.opts;
     const due = lastOccurrence({ minuteOfDay: r.minute_of_day, days: r.days }, now, timeZone);
     if (due === null || due <= r.active_since || (r.last_due_at !== null && due <= r.last_due_at)) return;
-    const ctx = { scheduleId: r.id, deviceId: r.device_pk, relay: r.relay_no, action: r.action, dueAt: new Date(due).toISOString() };
+    const ctx = { ...this.store.logContext(r), ...this.store.dueContext(due) };
 
     if (now - due > graceMs) {
       const retried = r.retry_due_at === due;
@@ -294,7 +315,9 @@ export class Scheduler {
         ? `Not sent: ${r.retry_error ?? 'could not be sent'} (gave up ${Math.round(graceMs / 60_000)} min after the scheduled time)`
         : `Not sent: the server was not running at the scheduled time (more than ${Math.round(graceMs / 60_000)} min ago)`;
       if (this.store.claim(r.id, due, status, error, null)) {
-        this.log.warn({ ...ctx, status }, `scheduled run ${status}`);
+        // Gave up after retrying (device offline / broker down for the whole grace period), or missed.
+        if (retried) this.log.warn({ ...ctx, error, afterRetries: true }, 'scheduled command failed');
+        else this.log.warn({ ...ctx, error }, 'scheduled run missed');
         this.store.emit(r.id);
       }
       return;
@@ -319,13 +342,14 @@ export class Scheduler {
       const msg = err instanceof Error ? err.message : String(err);
       if (TRANSIENT.has(code)) {
         if (this.store.setRetry(r.id, due, msg)) {
-          this.log.warn({ ...ctx, reason: code }, 'scheduled command not sent yet; retrying');
+          this.log.warn({ ...ctx, reason: code, error: msg, retryUntil: formatLocal(due + graceMs, timeZone) },
+            'scheduled command not sent yet; retrying');
           this.store.emit(r.id);
         }
         return;
       }
       if (this.store.claim(r.id, due, 'failed', `Not sent: ${msg}`, null)) {
-        this.log.warn({ ...ctx, reason: code }, 'scheduled command failed');
+        this.log.warn({ ...ctx, reason: code, error: `Not sent: ${msg}`, afterRetries: false }, 'scheduled command failed');
         this.store.emit(r.id);
       }
     }
