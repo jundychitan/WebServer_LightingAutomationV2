@@ -118,3 +118,10 @@ export function nextOccurrence(r: Recurrence, after: number, tz: string): number
   }
   return null;
 }
+
+/** "2026-12-22T19:47:00+08:00": an instant as local time in `tz`, with the offset (for logs). */
+export function formatLocal(ms: number, tz: string): string {
+  const p = zonedParts(ms, tz);
+  const z = (n: number) => String(n).padStart(2, '0');
+  return `${p.y}-${z(p.mo)}-${z(p.d)}T${z(p.h)}:${z(p.mi)}:${z(p.s)}${formatOffset(ms, tz)}`;
+}
