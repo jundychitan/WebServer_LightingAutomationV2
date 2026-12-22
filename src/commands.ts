@@ -106,10 +106,15 @@ export class CommandService {
   }
 
   /**
-   * Name (panel) and location of a Tasmota device, set by an admin: Tasmota does not report a location.
-   * Controllers report both in their heartbeat (set on the controller's own web page), so they are refused.
+   * Name (panel), location and relay names of a Tasmota device, set by an admin: Tasmota reports none of them.
+   * Controllers report all three (set on the controller's own web page), so they are refused.
+   * Relay names apply to events recorded from now on; past History rows keep the name they were recorded with.
    */
-  updateDevice(devicePk: number, patch: { name?: string | null; location?: string | null }, actor: Actor): void {
+  updateDevice(
+    devicePk: number,
+    patch: { name?: string | null; location?: string | null; relays?: { relayNo: number; name: string | null }[] },
+    actor: Actor,
+  ): void {
     const d = this.activeDevice(devicePk);
     if (d.kind !== 'tasmota') {
       throw new ServiceError(409, 'managed_by_device',
@@ -118,10 +123,22 @@ export class CommandService {
     const clean = (v: string | null | undefined) => (v === undefined ? undefined : v?.trim() || null);
     const name = clean(patch.name);
     const location = clean(patch.location);
+    // Stored as '' when cleared (relays.name is NOT NULL); the UI then shows "Relay <n>".
+    const relays = (patch.relays ?? []).map((r) => ({ relayNo: r.relayNo, name: clean(r.name) ?? '' }));
+    const known = new Set((this.db.prepare('SELECT relay_no FROM relays WHERE device_pk = ?').all(d.id) as { relay_no: number }[])
+      .map((r) => r.relay_no));
+    const missing = relays.find((r) => !known.has(r.relayNo));
+    if (missing) throw new ServiceError(404, 'relay_not_found', `The device does not report relay ${missing.relayNo}`);
+    if (new Set(relays.map((r) => r.relayNo)).size !== relays.length) {
+      throw new ServiceError(400, 'bad_request', 'Each relay may be named once');
+    }
+    const setRelay = this.db.prepare('UPDATE relays SET name = ? WHERE device_pk = ? AND relay_no = ?');
+    this.db.transaction(() => { for (const r of relays) setRelay.run(r.name, d.id, r.relayNo); })();
     this.db.prepare(`UPDATE devices SET
         name = CASE WHEN ? THEN ? ELSE name END, location = CASE WHEN ? THEN ? ELSE location END WHERE id = ?`)
       .run(name !== undefined ? 1 : 0, name ?? null, location !== undefined ? 1 : 0, location ?? null, d.id);
-    this.log.info({ deviceId: d.device_id, name, location, user: actor.username }, 'device name/location changed');
+    this.log.info({ deviceId: d.device_id, name, location, relays: relays.length ? relays : undefined, user: actor.username },
+      'device name/location changed');
     const dto = this.devices.get(d.id, this.now());
     if (dto) this.bus.emit({ type: 'device', device: dto });
   }

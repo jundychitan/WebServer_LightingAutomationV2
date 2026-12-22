@@ -312,6 +312,43 @@ describe('Tasmota device API', () => {
     expect(ctx.history.query({})[0]).toMatchObject({ panelName: 'Corridor D3T', location: null });
   });
 
+  it('admins name the relays of a Tasmota device; device messages do not overwrite the names', async () => {
+    ctx.ingest.handle(`tele/${T}/STATE`, '{"Time":"t","POWER1":"OFF","POWER2":"OFF"}');
+    ctx.ingest.handle('tele/relay-z9/heartbeat', heartbeat({ id: 'relay-z9' }));
+    const tas = ctx.devices.list().find((d) => d.kind === 'tasmota')!;
+    const ctl = ctx.devices.list().find((d) => d.kind === 'modbus')!;
+    const admin = await login('admin', 'adminpass1');
+    const patch = (id: number, payload: unknown, cookie = admin) =>
+      app.inject({ method: 'PATCH', url: `/api/devices/${id}`, payload: payload as object, headers: { cookie } });
+
+    ctx.ingest.handle(`stat/${T}/POWER1`, 'ON'); // recorded with the old (empty) name
+    const r = await patch(tas.id, { relays: [{ relayNo: 1, name: '  Corridor lights ' }, { relayNo: 2, name: 'Stairs' }] });
+    expect(r.statusCode).toBe(200);
+    expect(r.json().device.relays.map((x: { name: string }) => x.name)).toEqual(['Corridor lights', 'Stairs']);
+    expect(r.json().device.panelName).toBe(T); // name and location untouched when not sent
+
+    // Clearing a name falls back to "Relay <n>" in the UI.
+    const cleared = await patch(tas.id, { relays: [{ relayNo: 2, name: '' }] });
+    expect(cleared.json().device.relays[1].name).toBe('');
+    // Validation, permissions, controllers.
+    expect((await patch(tas.id, { relays: [{ relayNo: 3, name: 'x' }] })).statusCode).toBe(404);
+    expect((await patch(tas.id, { relays: [{ relayNo: 1, name: 'a' }, { relayNo: 1, name: 'b' }] })).statusCode).toBe(400);
+    expect((await patch(tas.id, { relays: [{ relayNo: 1, name: 'x'.repeat(65) }] })).statusCode).toBe(400);
+    expect((await patch(tas.id, { relays: [{ relayNo: 1, name: 'a\tb' }] })).statusCode).toBe(400);
+    expect((await patch(tas.id, { relays: [{ relayNo: 1 }] })).statusCode).toBe(400);
+    expect((await patch(tas.id, { relays: [{ relayNo: 1, name: 'x' }] }, await login('bob', 'userpass1'))).statusCode).toBe(403);
+    expect((await patch(ctl.id, { relays: [{ relayNo: 1, name: 'x' }] })).statusCode).toBe(409);
+    expect(ctx.devices.get(tas.id)!.relays[0]!.name).toBe('Corridor lights');
+
+    // Device messages keep the names; new events carry the new name, the earlier one keeps its own.
+    ctx.ingest.handle(`tele/${T}/STATE`, '{"Time":"t","POWER1":"ON","POWER2":"OFF"}');
+    ctx.ingest.handle(`stat/${T}/RESULT`, '{"POWER1":"OFF"}');
+    expect(ctx.devices.get(tas.id)!.relays.map((x) => x.name)).toEqual(['Corridor lights', '']);
+    const [latest, earlier] = ctx.history.query({});
+    expect(latest).toMatchObject({ relayNo: 1, state: 'OFF', relayName: 'Corridor lights' });
+    expect(earlier).toMatchObject({ relayNo: 1, state: 'ON', relayName: '' });
+  });
+
   it('lists Tasmota devices with their readings, and switches them over the API', async () => {
     ctx.ingest.handle(`tele/${T}/STATE`, DOC_STATE);
     ctx.ingest.handle(`tele/${T}/SENSOR`, DOC_SENSOR);

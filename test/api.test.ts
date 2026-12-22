@@ -36,7 +36,7 @@ function enroll(over: Record<string, unknown> = {}) {
 
 describe('authentication', () => {
   it('requires a session for the API', async () => {
-    for (const url of ['/api/devices', '/api/history', '/api/me', '/api/history.csv']) {
+    for (const url of ['/api/devices', '/api/history', '/api/me', '/api/history.csv', '/api/clock']) {
       expect((await app.inject({ url })).statusCode, url).toBe(401);
     }
   });
@@ -73,6 +73,21 @@ describe('authentication', () => {
     expect(r.statusCode).toBe(200);
     expect(r.headers['content-security-policy']).toContain("default-src 'self'");
     expect(r.headers['x-content-type-options']).toBe('nosniff');
+  });
+});
+
+describe('server clock', () => {
+  it('gives the server time and timezone, uncached, to any logged-in user', async () => {
+    const t = Date.UTC(2026, 6, 1, 12, 0, 0);
+    const a2 = await buildApp({ auth: ctx.auth, devices: ctx.devices, history: ctx.history, commands: ctx.commands, bus: ctx.bus,
+      mqttConnected: () => true, cookieSecure: false, timeZone: 'America/New_York', now: () => t });
+    const login = await a2.inject({ method: 'POST', url: '/api/login', payload: { username: 'bob', password: 'userpass1' } });
+    const cookie = `sid=${login.cookies.find((c) => c.name === 'sid')!.value}`;
+    const r = await a2.inject({ url: '/api/clock', headers: { cookie } });
+    expect(r.statusCode).toBe(200);
+    expect(r.headers['cache-control']).toBe('no-store');
+    expect(r.json()).toEqual({ now: t, timeZone: 'America/New_York', utcOffset: '-04:00' }); // daylight saving in July
+    await a2.close();
   });
 });
 

@@ -13,6 +13,9 @@ It talks to the controllers only over MQTT, exactly as that firmware documents i
   * **Any part of word**: each word may be part of a word or of the relay number. `lob` finds "Lobby Lights"; `3` also finds relays 13, 23 and 30–32.
 
   Several words must all match (`lobby lights`), in any order and any case. Press `/` to jump to the relay box, Enter to focus the first matching switch, Esc to clear the relay text, and **Clear** to reset the location, device and relay. The filter is remembered for the browser tab.
+* **Server clock:** the top bar shows the server's time and timezone (e.g. *Tue 19:45:12 Asia/Manila*) on every page.
+  It is the clock schedules run on, shown in the server's timezone even if the browser is elsewhere, and corrected for
+  any difference between the browser's clock and the server's (hover it to see that difference).
 * **Theme:** choose **Auto** (follow the device's light/dark setting), **Light** or **Dark** from the Theme menu in the top bar or on the sign-in page. The choice is saved in that browser on that device, so it stays after logging out or restarting; other devices keep their own setting.
 * **Device web UI:** each panel has a **Device web UI ↗** link to the controller's own configuration pages at `http://<ip>/`, using the IP address from its last heartbeat. The link is hidden while the device reports no IP. It opens from a browser that can reach the controller's network, and the controller asks for its own login.
 * **History:** every relay state change, with device, relay, state, time and origin (portal vs device). It uses the same **Location → Device → Relay** finder and **Match** setting as the dashboard, plus origin, date range and initial-state filters. The menus list what has been recorded, including deleted devices and earlier names and locations; Location is the one recorded with each event. Results update as you type, and paging and **Export CSV** cover exactly the filtered events.
@@ -195,9 +198,11 @@ online/offline (readings are shown as stale).
 
 * **Relays shown** are the ones the device reports. Whether the D3T's two-pin bistable relay appears as one channel
   (`POWER`) or two depends on its template and `SetOption152`; the portal shows whatever the device reports.
-* **Panel name and location:** Tasmota does not report a location, so an **admin** sets both with **Edit…** on the
-  panel. Until then the panel is named after its Topic and sits in "Unassigned location". Relays are named
-  "Relay 1", "Relay 2"…
+* **Panel name, location and relay names:** Tasmota reports none of these, so an **admin** sets them with **Edit…**
+  on the panel. Until then the panel is named after its Topic, sits in "Unassigned location", and its relays are
+  "Relay 1", "Relay 2"… (clearing a name goes back to that). Relay names are used on the dashboard, in search,
+  on the Schedules page and for History events recorded from then on; earlier History events keep the name they had.
+  The names are stored in the portal only, not on the device, and device messages never overwrite them.
 * **Energy readings** shown (only those present in the latest SENSOR message): Active power (W), Voltage (V),
   Current (A), Power factor, Apparent power (VA), Reactive power (var), Energy today / yesterday / total (kWh), and
   Energy since last report (Wh). Hovering *Energy total* shows when counting started (`TotalStartTime`).
@@ -329,13 +334,14 @@ All endpoints except `/api/login` and `/api/health` need a session cookie. Error
 | `POST /api/devices/:id/refresh` | Publish `cmnd/<id>/state` (Tasmota: the TelePeriod and Status queries) |
 | `GET /api/schedules` | Schedules with `nextRunAt`, `last` `{dueAt, at, status: sent\|failed\|missed\|sending, error, confirmed}`, `retry`; and `clock` `{timeZone, utcOffset, now, graceS}` |
 | `POST /api/schedules` `{devicePk, relayNo, action:"ON"\|"OFF", time:"HH:MM", days:["mon",…,"sun"], label?, enabled?}` | Admin. Tasmota devices only. `PATCH /api/schedules/:id` takes any of these fields; `DELETE /api/schedules/:id` |
-| `PATCH /api/devices/:id` `{name?, location?}` | Admin. Tasmota devices only (controllers report their own). Empty string clears. |
+| `PATCH /api/devices/:id` `{name?, location?, relays?: [{relayNo, name}]}` | Admin. Tasmota devices only (controllers report their own). Empty string clears. |
 | `DELETE /api/devices/:id` | Admin. Offline devices only. |
 | `GET /api/history`, `GET /api/history.csv` | Query: `location` (as recorded) or `unassigned=1`, `device`, `q` (relay name/number text) with `match=word\|part` (default `word`), `relay` (number), `origin`, `from`, `to`, `baseline`, `limit`, `before` |
 | `GET /api/history/options` | Devices, locations and relay names found in the history (for the filter menus) |
 | `GET /api/stream` | Server-Sent Events: `device`, `device-removed`, `relay-event`, `mqtt` |
 | `POST /api/account/password` `{current,next}` | Own password |
 | `GET/POST /api/users`, `PATCH /api/users/:id` `{role}`, `POST /api/users/:id/password`, `DELETE /api/users/:id` | Admin |
+| `GET /api/clock` | `{now, timeZone, utcOffset}`: server time for the top-bar clock |
 | `GET /api/health` | `{ok, mqtt}` |
 
 ## Project layout
@@ -373,8 +379,8 @@ npm run typecheck
   (e.g. after portal downtime) is timestamped when the portal noticed it.
 * If two people (or a portal user and another MQTT client) send the same command to the same relay within the
   match window, the device confirms only one change, and it is credited to the most recent portal command.
-* Relay names come from the controllers and are read-only in the portal (edit them in the controller's Config).
-  Tasmota relays are named "Relay 1", "Relay 2"…
+* Controller relay names come from the controllers and are read-only in the portal (edit them in the controller's
+  Config). Tasmota relay names are set in the portal (**Edit…**).
 * Tasmota: only the default Full Topic `%prefix%/%topic%/` and the default `ON`/`OFF` state texts are supported; no
   meter history; the temperature sensor and frequency are not shown. A Tasmota device that is already connected when
   the portal starts is found at its next STATE/SENSOR message (up to one TelePeriod), or at once if it reconnects.

@@ -23,6 +23,7 @@
 }
 /* Dark theme: chosen in the Theme menu, or by the system when the menu is on Auto. */
 :root[data-theme="dark"] {
+  --logo-plate: #fff; --logo-pad: 3px 5px; --logo-pad-lg: .6rem .8rem;
 
   --bg: #0f1419;
   --surface: #182029;
@@ -47,6 +48,7 @@
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
+    --logo-plate: #fff; --logo-pad: 3px 5px; --logo-pad-lg: .6rem .8rem;
 
     --bg: #0f1419;
     --surface: #182029;
@@ -121,7 +123,12 @@ input, select {
   padding: .5rem 1rem; background: var(--surface); border-bottom: 1px solid var(--line);
   position: sticky; top: 0; z-index: 5;
 }
-.brand { font-weight: 700; }
+.brand { font-weight: 700; display: inline-flex; align-items: center; gap: .6rem; }
+/* Company logo (transparent PNG with black lettering): on a white plate in the dark theme so it stays legible. */
+.logo { display: block; height: auto; background: var(--logo-plate, transparent); border-radius: 6px; }
+.logo-bar { width: auto; height: 36px; padding: var(--logo-pad, 0); box-sizing: content-box; }
+.logo-login { width: auto; height: 120px; margin: 0 auto .5rem; padding: var(--logo-pad-lg, 0); box-sizing: content-box; }
+.login-card h1 { text-align: center; }
 .tabs { display: flex; gap: .25rem; list-style: none; margin: 0; padding: 0; flex-wrap: wrap; }
 .tabs a { display: block; padding: .4rem .7rem; border-radius: 6px; text-decoration: none; color: var(--text); }
 .tabs a[aria-current="page"] { background: var(--accent); color: var(--on-accent); }
@@ -299,3 +306,16 @@ table.schedules .sub { display: block; font-size: .78rem; color: var(--muted); }
 .sd-day-boxes label, .sd-action label, .sd-enabled { display: inline-flex; align-items: center; gap: .3rem; min-height: 2rem; }
 .sd-presets { display: flex; gap: .4rem; flex-wrap: wrap; margin-top: .4rem; }
 #sd-error:empty { display: none; }
+
+/* Server clock (top bar): the time schedules run on */
+.server-clock { display: inline-flex; align-items: baseline; gap: .35rem; font-size: .85rem; white-space: nowrap; }
+.server-clock .clock-label, .server-clock .clock-tz { color: var(--muted); }
+.server-clock time { font-weight: 600; font-variant-numeric: tabular-nums; }
+.server-clock.unsynced time { color: var(--muted); }
+@media (max-width: 640px) {
+  .server-clock .clock-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+
+/* Relay names in the Tasmota edit dialog */
+.edit-relays > div { display: grid; gap: .35rem; max-height: 40vh; overflow-y: auto; }
+.edit-relay { display: grid; grid-template-columns: 5.5rem 1fr; align-items: center; gap: .5rem; }

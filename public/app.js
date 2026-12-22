@@ -36,6 +36,7 @@ const state = {
   schedules: new Map(), // id -> schedule DTO
   schedClock: null, // { timeZone, utcOffset, now, graceS } of the server
   schedFilter: sessionStorage.getItem('schedFilter') || '',
+  serverClock: null, // { timeZone, utcOffset, skew: server minus browser clock (ms), syncedAt }
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -103,6 +104,7 @@ async function showApp(user, mqtt) {
   $('#who').textContent = `${user.username} (${user.role})`;
   $$('[data-admin]').forEach((el) => { el.hidden = user.role !== 'admin'; });
   renderBroker();
+  syncClock();
   await loadDevices();
   await loadSchedules();
   openStream();
@@ -142,7 +144,7 @@ function openStream() {
     if (e.type === 'hello') {
       state.mqtt = e.mqtt;
       renderBroker();
-      if (seenHello) { loadDevices(); loadSchedules(); } // reconnected: resync anything missed
+      if (seenHello) { loadDevices(); loadSchedules(); syncClock(); } // reconnected: resync anything missed
       seenHello = true;
     } else if (e.type === 'mqtt') {
       state.mqtt = e.connected;
@@ -285,7 +287,7 @@ function buildPanel(d) {
   let del = null;
   if (state.user?.role === 'admin' && d.kind === 'tasmota') {
     // Tasmota reports no location, so an admin names the panel and places it (controllers report both).
-    actions.append(h('button', { class: 'btn small', type: 'button', text: 'Edit…', title: 'Panel name and location', onclick: () => editDevice(d.id) }));
+    actions.append(h('button', { class: 'btn small', type: 'button', text: 'Edit…', title: 'Panel name, location and relay names', onclick: () => editDevice(d.id) }));
   }
   if (state.user?.role === 'admin') {
     del = h('button', { class: 'btn small danger', type: 'button', text: 'Delete…', onclick: () => confirmDelete(d.id) });
@@ -328,14 +330,15 @@ function updatePanel(d, p) {
   p.statusPill.className = `pill ${online ? 'ok' : 'bad'}`;
   p.statusPill.textContent = online ? 'Online' : 'Offline';
   p.statusPill.title = online ? 'Device is reporting' : offlineReason[d.connectivity.reason] ?? 'Offline';
-  p.meta.replaceChildren(
+  // Filtered: replaceChildren() would show a null (field not reported yet) as the text "null".
+  p.meta.replaceChildren(...[
     d.kind === 'tasmota'
       ? h('span', { class: 'kind', text: `Tasmota${d.fw ? ` ${d.fw}` : ''}${d.model ? ` · ${d.model}` : ''}` }) : null,
     h('span', { text: `${d.kind === 'tasmota' ? 'Topic' : 'ID'} ${d.deviceId}` }),
     d.ip ? h('span', { text: `IP ${d.ip}` }) : null,
     d.rssi !== null ? h('span', { text: `RSSI ${d.rssi} dBm` }) : null,
     h('span', { text: `Last seen ${fmtAgo(d.lastSeenAt)}` }),
-  );
+  ].filter(Boolean));
   p.boards.replaceChildren(...(d.modulesEnabled ?? []).map((en, i) => {
     if (!en) return null;
     const up = d.modulesOnline?.[i] !== false;
@@ -594,7 +597,7 @@ function renderMeter(el, d) {
   );
 }
 
-// Panel name and location of a Tasmota device (admins).
+// Panel name, location and relay names of a Tasmota device (admins).
 function editDevice(id) {
   const d = state.devices.get(id);
   if (!d) return;
@@ -606,6 +609,14 @@ function editDevice(id) {
   $('#edit-location').value = d.location ?? '';
   $('#edit-locations').replaceChildren(...[...new Set([...state.devices.values()].map((x) => x.location?.trim()).filter(Boolean))]
     .sort((a, b) => a.localeCompare(b)).map((l) => h('option', { value: l })));
+  // One name per relay the device reports; empty = "Relay <n>".
+  $('#edit-relays').replaceChildren(...d.relays.map((r) => {
+    const id2 = `edit-relay-${r.relayNo}`;
+    return h('div', { class: 'edit-relay' },
+      h('label', { for: id2, text: `Relay ${r.relayNo}` }),
+      h('input', { id: id2, 'data-relay': String(r.relayNo), maxlength: '64', autocomplete: 'off', placeholder: `Relay ${r.relayNo}`, value: r.name ?? '' }));
+  }));
+  $('#edit-relays-set').hidden = d.relays.length === 0;
   $('#edit-error').textContent = '';
   dlg.returnValue = '';
   dlg.showModal();
@@ -614,7 +625,8 @@ function editDevice(id) {
   form.onsubmit = async (e) => {
     e.preventDefault(); // Save (also by pressing Enter)
     try {
-      const r = await api('PATCH', `/api/devices/${id}`, { name: $('#edit-name').value, location: $('#edit-location').value });
+      const relays = $$('#edit-relays input').map((i) => ({ relayNo: Number(i.dataset.relay), name: i.value }));
+      const r = await api('PATCH', `/api/devices/${id}`, { name: $('#edit-name').value, location: $('#edit-location').value, relays });
       if (r.device) upsertDevice(r.device);
       dlg.close('ok');
       toast('Saved', 'ok');
@@ -654,6 +666,54 @@ function confirmDelete(id) {
     }
   });
 }
+
+// ---------------------------------------------------------------------------------------------
+// Server clock in the top bar, on every page: the server's time in the server's timezone (the clock
+// schedules run on), whatever the browser's own clock and timezone are. The difference between the two
+// clocks is measured on load, on stream reconnect and every 10 minutes; the display ticks locally.
+const CLOCK_RESYNC_MS = 10 * 60_000;
+const serverNow = () => Date.now() + (state.serverClock?.skew ?? 0);
+
+async function syncClock() {
+  try {
+    const t0 = Date.now();
+    const c = await api('GET', '/api/clock');
+    const t1 = Date.now();
+    state.serverClock = { timeZone: c.timeZone, utcOffset: c.utcOffset, skew: c.now - (t0 + t1) / 2, syncedAt: t1 };
+    renderClock();
+  } catch {
+    $('#server-clock').classList.add('unsynced'); // keep showing the last known clock
+    if (state.serverClock) state.serverClock.syncedAt = Date.now() - CLOCK_RESYNC_MS + 30_000; // retry in 30 s
+  }
+}
+
+function renderClock() {
+  const c = state.serverClock;
+  const el = $('#server-clock');
+  if (!c || !state.user) { el.hidden = true; return; }
+  el.hidden = false;
+  el.classList.remove('unsynced');
+  const now = serverNow();
+  let text;
+  try {
+    text = new Date(now).toLocaleString([], { timeZone: c.timeZone, weekday: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+  } catch {
+    text = new Date(now).toLocaleTimeString();
+  }
+  const t = $('#server-clock-time');
+  t.textContent = text;
+  t.dateTime = new Date(now).toISOString();
+  $('#server-clock-tz').textContent = c.timeZone;
+  const skewS = Math.round(c.skew / 1000);
+  el.title = `Server time, ${c.timeZone} (UTC${c.utcOffset}). Schedules run on this clock.`
+    + (Math.abs(skewS) >= 5 ? ` This computer's clock is ${Math.abs(skewS)} s ${skewS > 0 ? 'behind' : 'ahead of'} the server.` : '');
+}
+
+setInterval(() => {
+  if (!state.user) return;
+  if (state.serverClock && Date.now() - state.serverClock.syncedAt > CLOCK_RESYNC_MS) syncClock();
+  else renderClock();
+}, 1000);
 
 // ---------------------------------------------------------------------------------------------
 // Schedules: run by the server for Tasmota relays. Times are the server's wall-clock time (its TZ),
@@ -742,7 +802,7 @@ function renderSchedules() {
     $('#sched-clock').replaceChildren(
       document.createTextNode('All times are server time: '),
       h('strong', { text: `${c.timeZone} (UTC${c.utcOffset})` }),
-      document.createTextNode(`, now ${fmtServer(Date.now(), { weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}. `),
+      document.createTextNode(`, now ${fmtServer(serverNow(), { weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}. `),
       h('span', { class: 'muted', text: `A run up to ${Math.round(c.graceS / 60)} min late (server restarting, device offline) is still sent; later it is recorded as missed.` }),
     );
   }

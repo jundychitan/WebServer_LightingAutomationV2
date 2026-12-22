@@ -22,6 +22,7 @@
       </select>
     </div>
     <form id="login-form" class="card login-card" novalidate>
+      <img class="logo logo-login" src="logo.png" alt="DEC" width="149" height="120">
       <h1>Lighting Automation Portal</h1>
       <p class="muted">Sign in to monitor and switch lighting relays.</p>
       <label for="login-user">Username</label>
@@ -36,7 +37,7 @@
   <!-- App -->
   <div id="app-view" hidden>
     <header class="topbar">
-      <div class="brand">Lighting Automation</div>
+      <div class="brand"><img class="logo logo-bar" src="logo.png" alt="DEC" width="45" height="36"><span>Lighting Automation</span></div>
       <nav aria-label="Main">
         <ul class="tabs" role="list">
           <li><a href="#dashboard" data-view="dashboard">Dashboard</a></li>
@@ -47,6 +48,11 @@
         </ul>
       </nav>
       <div class="topbar-right">
+        <span id="server-clock" class="server-clock" role="timer" hidden>
+          <span class="clock-label">Server time</span>
+          <time id="server-clock-time"></time>
+          <span id="server-clock-tz" class="clock-tz"></span>
+        </span>
         <span id="broker-status" class="pill" role="status" title="Portal connection to the MQTT broker">Broker…</span>
         <div class="theme-pick">
           <label for="theme">Theme</label>
@@ -235,12 +241,16 @@
   <dialog id="edit-device" aria-labelledby="edit-title">
     <form method="dialog" class="edit-form">
       <h2 id="edit-title"></h2>
-      <p class="muted">MQTT topic <code id="edit-topic"></code>. Tasmota does not report a location, so it is set here.</p>
+      <p class="muted">MQTT topic <code id="edit-topic"></code>. Tasmota does not report a location or relay names, so they are set here.</p>
       <label for="edit-name">Panel name</label>
       <input id="edit-name" maxlength="64" autocomplete="off">
       <label for="edit-location">Location</label>
       <input id="edit-location" maxlength="64" list="edit-locations" autocomplete="off">
       <datalist id="edit-locations"></datalist>
+      <fieldset id="edit-relays-set" class="edit-relays">
+        <legend>Relay names</legend>
+        <div id="edit-relays"></div>
+      </fieldset>
       <p id="edit-error" class="error" role="alert"></p>
       <div class="dialog-actions">
         <button type="button" class="btn" id="edit-cancel">Cancel</button>
