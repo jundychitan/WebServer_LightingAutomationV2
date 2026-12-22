@@ -10,6 +10,7 @@ import { ServiceError, type CommandService } from '../commands.js';
 import type { DeviceStore } from '../devices.js';
 import { PUBLIC_DIR } from '../relayMatch.js';
 import { historyCsv, type HistoryQuery, type HistoryStore } from '../history.js';
+import { schedulePatch, scheduleInput, type ScheduleStore } from '../schedules.js';
 
 declare module 'fastify' {
   interface FastifyRequest { user: User | null }
@@ -20,6 +21,8 @@ export interface AppDeps {
   devices: DeviceStore;
   history: HistoryStore;
   commands: CommandService;
+  /** Server-run schedules (Tasmota). Omitted: the schedule routes are not registered. */
+  schedules?: ScheduleStore;
   bus: Bus;
   mqttConnected: () => boolean;
   cookieSecure: boolean;
@@ -191,6 +194,25 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const { id } = idParam.parse(req.params);
     return { ok: true, ...(await commands.deleteDevice(id, actor(req))) };
   });
+
+  // Server-run schedules for Tasmota relays: everyone can view them, admins manage them.
+  const schedules = deps.schedules;
+  if (schedules) {
+    app.get('/api/schedules', { preHandler: requireUser }, async () => ({ schedules: schedules.list(), clock: schedules.clock() }));
+    app.post('/api/schedules', { preHandler: requireAdmin }, async (req, reply) => {
+      const body = scheduleInput.parse(req.body);
+      return reply.code(201).send({ schedule: schedules.create(body, actor(req)) });
+    });
+    app.patch('/api/schedules/:id', { preHandler: requireAdmin }, async (req) => {
+      const { id } = idParam.parse(req.params);
+      return { schedule: schedules.update(id, schedulePatch.parse(req.body), actor(req)) };
+    });
+    app.delete('/api/schedules/:id', { preHandler: requireAdmin }, async (req) => {
+      const { id } = idParam.parse(req.params);
+      schedules.remove(id, actor(req));
+      return { ok: true };
+    });
+  }
 
   app.get('/api/history', { preHandler: requireUser }, async (req) => {
     const q = toHistoryQuery(req.query);

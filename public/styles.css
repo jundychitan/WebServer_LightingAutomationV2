@@ -280,3 +280,22 @@ dialog::backdrop { background: #0008; }
 .edit-form { display: grid; gap: .3rem; min-width: min(420px, 80vw); }
 .edit-form h2 { margin: 0 0 .25rem; }
 #edit-error:empty { display: none; }
+
+/* Schedules */
+.sched-clock { font-size: .9rem; }
+.sched-filter { margin-bottom: .75rem; }
+table.schedules td { vertical-align: middle; }
+table.schedules .sub { display: block; font-size: .78rem; color: var(--muted); }
+.result-ok { color: var(--ok, inherit); }
+.result-bad { color: var(--bad, #b42318); }
+.result-wait { color: var(--warn); }
+.action-tag { font-weight: 700; padding: 0 .4rem; border-radius: 4px; border: 1px solid currentColor; }
+.action-tag.on { color: var(--on); background: var(--on-bg); }
+.sched-off td:not(:last-child):not(:nth-last-child(2)) { opacity: .6; }
+.edit-form fieldset { border: 1px solid var(--line); border-radius: var(--radius); padding: .4rem .7rem .6rem; margin: .3rem 0; }
+.edit-form legend { padding: 0 .3rem; }
+.sd-action { display: flex; gap: 1.25rem; flex-wrap: wrap; }
+.sd-day-boxes { display: flex; flex-wrap: wrap; gap: .35rem .9rem; }
+.sd-day-boxes label, .sd-action label, .sd-enabled { display: inline-flex; align-items: center; gap: .3rem; min-height: 2rem; }
+.sd-presets { display: flex; gap: .4rem; flex-wrap: wrap; margin-top: .4rem; }
+#sd-error:empty { display: none; }

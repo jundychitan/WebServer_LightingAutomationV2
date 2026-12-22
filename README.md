@@ -18,6 +18,8 @@ It talks to the controllers only over MQTT, exactly as that firmware documents i
 * **History:** every relay state change, with device, relay, state, time and origin (portal vs device). It uses the same **Location → Device → Relay** finder and **Match** setting as the dashboard, plus origin, date range and initial-state filters. The menus list what has been recorded, including deleted devices and earlier names and locations; Location is the one recorded with each event. Results update as you type, and paging and **Export CSV** cover exactly the filtered events.
 * **Energy readings** of Tasmota devices (power, voltage, current, power factor, energy today/yesterday/total…) on
   their panel, with units, only for the values the device reports. Old readings are marked stale, never shown as current.
+* **Schedules for Tasmota relays**, run by the server (Tasmota devices have no reliable clock): switch a relay ON or
+  OFF at a time on chosen weekdays, with the last result of each schedule (see [Schedules](#schedules-tasmota)).
 * **Device deletion** for controllers that were removed. History is kept.
 * **Login** with two roles (Admin / User).
 * **Server time broadcast** on the controllers' shared time topic, so their clocks (and schedules) stay correct.
@@ -99,7 +101,8 @@ All settings are environment variables. See [`.env.example`](.env.example).
 | `INITIAL_ADMIN_PASSWORD` | – | Password of the first `admin` user (only used when there are no users) |
 | `TIME_SYNC_TOPIC` | `server_data/timeSync` | Server time broadcast topic. Set it empty to turn the broadcast off. |
 | `TIME_SYNC_INTERVAL_S` | `300` | Broadcast interval (minimum 10) |
-| `TZ` | system | Server timezone, used for the offset in the time broadcast |
+| `TZ` | system | Server timezone (IANA name, e.g. `Asia/Manila`): the offset in the time broadcast, and the time of day of every schedule |
+| `SCHEDULE_GRACE_S` | `300` | A scheduled run up to this late is still sent (and retried while the device is offline or the broker is disconnected); later it is recorded as missed or failed |
 
 Locked out? `npm run user:add -- <username> <password> admin` (development) or `sudo lighting-portal user-add <username> <password> admin` (installed server) creates a user, or resets an existing user's password and role.
 
@@ -211,6 +214,45 @@ online/offline (readings are shown as stale).
 * Not shown: the D3T's temperature sensor (its Tasmota message key is not documented for this device), frequency,
   and any other sensors.
 
+## Schedules (Tasmota)
+
+Tasmota devices cannot be trusted to keep time, so their schedules run on the server. When a schedule is due, the
+server sends exactly the command the dashboard switch sends: `cmnd/<topic>/POWER` (or `POWER<n>`) `ON`/`OFF`,
+QoS 1, not retained. Nothing is stored on the device (no Tasmota `Timer` commands are used). The relay controllers
+keep running their own firmware schedules and cannot be scheduled here.
+
+* **Schedules** page: every user can see the schedules, their next run and the last result. **Admins** create, edit,
+  enable/disable and delete them. Each Tasmota panel on the dashboard has a **Schedules** link to its schedules.
+* A schedule is: device, relay, action (ON or OFF), time of day (HH:MM), days of the week (at least one), an optional
+  label, and enabled/disabled. To switch on in the evening and off in the morning, make two schedules.
+* **Timezone:** times are the server's wall-clock time, in the timezone of the portal process (`TZ`, set by the
+  installer's `--tz`), the same one the controllers' time broadcast uses. The Schedules page shows it (e.g.
+  *Asia/Manila (UTC+08:00)*) and shows every time in it, whatever the browser's timezone. It is not changed in the
+  UI: change `TZ` in `portal.env` and restart. Schedules keep their wall-clock time when `TZ` changes.
+  Daylight saving: a time skipped by a spring-forward runs right after the change (02:30 → 03:30); a time repeated by
+  a fall-back runs once, the first time.
+* **Saving** a schedule (new, re-enabled, or with a changed time, days, action or relay) never runs an occurrence that is
+  already past: it first runs at its next occurrence. Changing only the label keeps it as it was.
+
+### When a run is due
+
+| Situation | What happens | Last result shown |
+|---|---|---|
+| Device online, broker connected | The command is published at the due time (within about a second) | **Sent** once the broker accepted it (QoS 1); **Done** once the device confirms the relay changed. If the relay already was in that state, the device has nothing to confirm: *Sent; the device reports ON*. |
+| Device offline, or portal disconnected from the broker | Retried every second for up to `SCHEDULE_GRACE_S` (5 min) | *Waiting to send … retrying until 18:05*, then **Sent** (with "sent N min late"), or **Failed** when the time is up |
+| Device deleted, or no longer reports that relay | Not sent | **Failed** at once. The schedule is kept, and runs again if the device comes back. |
+| The server was not running at the due time | Up to `SCHEDULE_GRACE_S` late: sent at startup. Later: **not sent** | **Missed**, for the latest missed occurrence only (earlier ones while it was down are not listed) |
+
+* **No duplicates:** each occurrence is claimed in the database right before its command is published, and is never
+  handled twice, including after a restart, a second scheduler tick or the server clock stepping back. If the server
+  stops in the very moment of publishing, that run is shown as **Failed** (*may or may not have been delivered*) and
+  is not repeated: switching lights twice is worse than once too few, and the next occurrence runs normally.
+* **Missed runs are not caught up** after a longer outage: a relay can be left in the wrong state until its next
+  scheduled run or a manual switch. The **Missed** result shows which schedules were affected.
+* A scheduled change appears in **History** as a *Portal* action by "Schedule #<id> (label)", once the device confirms it.
+* Logs: `scheduled command sent` (with `lateMs`), `scheduled command not sent yet; retrying`, `scheduled run missed`,
+  `scheduled command failed`; and `schedule created/changed/deleted` with the user.
+
 ## Event history
 
 Table `relay_events`, one row per **actual** state change:
@@ -285,6 +327,8 @@ All endpoints except `/api/login` and `/api/health` need a session cookie. Error
 | `GET /api/devices`, `GET /api/devices/:id` | Devices with `kind` (`modbus`/`tasmota`), connectivity, relays and, for Tasmota, `meter` `{readings, totalStartTime, deviceTime, receivedAt, stale}` |
 | `POST /api/devices/:id/relays/:n` `{state:"ON"\|"OFF"}` | Switch. `202` = sent; the change arrives via the stream when confirmed. |
 | `POST /api/devices/:id/refresh` | Publish `cmnd/<id>/state` (Tasmota: the TelePeriod and Status queries) |
+| `GET /api/schedules` | Schedules with `nextRunAt`, `last` `{dueAt, at, status: sent\|failed\|missed\|sending, error, confirmed}`, `retry`; and `clock` `{timeZone, utcOffset, now, graceS}` |
+| `POST /api/schedules` `{devicePk, relayNo, action:"ON"\|"OFF", time:"HH:MM", days:["mon",…,"sun"], label?, enabled?}` | Admin. Tasmota devices only. `PATCH /api/schedules/:id` takes any of these fields; `DELETE /api/schedules/:id` |
 | `PATCH /api/devices/:id` `{name?, location?}` | Admin. Tasmota devices only (controllers report their own). Empty string clears. |
 | `DELETE /api/devices/:id` | Admin. Offline devices only. |
 | `GET /api/history`, `GET /api/history.csv` | Query: `location` (as recorded) or `unassigned=1`, `device`, `q` (relay name/number text) with `match=word\|part` (default `word`), `relay` (number), `origin`, `from`, `to`, `baseline`, `limit`, `before` |
@@ -299,6 +343,7 @@ All endpoints except `/api/login` and `/api/health` need a session cookie. Error
 | Path | |
 |---|---|
 | `src/protocol.ts` | Topic and payload parsing (firmware MQTT API) |
+| `src/schedules.ts`, `src/scheduleTime.ts` | Server-run schedules (store, runner) and timezone/DST arithmetic |
 | `src/tasmota.ts`, `src/tasmotaQueries.ts` | Tasmota topics and payloads (with sources), and the queries sent to new Tasmota devices |
 | `public/meter.js` (`src/meter.ts`) | Energy reading labels, units, validation and formatting, shared by server and browser |
 | `src/ingest.ts` | Enrollment, state tracking, de-duplication, origin attribution |
@@ -336,5 +381,8 @@ npm run typecheck
   Any Tasmota device on the same broker is enrolled, not only D3Ts (delete the ones you don't want; they come back
   if they keep reporting, so give them another broker or an ACL that denies them).
 * A controller and a Tasmota device must not use the same ID/Topic.
-* No *All ON/OFF* or scheduling in the portal (the firmware has its own schedules).
+* No *All ON/OFF* in the portal. Schedules are for Tasmota devices only (the controllers have their own).
+* Schedules: one fixed time per schedule (no sunrise/sunset, no dates or holidays, no "every N minutes"); missed runs
+  are not caught up after an outage longer than `SCHEDULE_GRACE_S`; only the latest result of each schedule is kept
+  (the relay changes themselves are in History). The timezone is set on the server (`TZ`), not in the UI.
 * The time broadcast reflects the server clock. If the server clock is wrong, the controllers' clocks will be too.

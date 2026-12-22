@@ -59,7 +59,7 @@ All options (`sudo ./deploy/install.sh --help`):
 | `--http-port N` | Port nginx listens on for the portal (default 80) |
 | `--server-name NAME` | DNS name of the portal for nginx. Needed for HTTPS, and for sharing a port with sites an existing nginx already serves. |
 | `--mqtt-url`, `--mqtt-user`, `--mqtt-password` | Use an existing broker (§4a) |
-| `--tz ZONE` | Timezone of the server-time broadcast (e.g. `Asia/Manila`). Default: the server's timezone. |
+| `--tz ZONE` | Timezone of the server-time broadcast and of the Tasmota schedules (e.g. `Asia/Manila`). Default: the server's timezone. |
 | `--port N` | The portal's own port (default 8080): what browsers use without nginx, and nginx's internal target with it |
 | `--admin-password PASS` | Password of the first `admin` user (min. 8 characters) |
 | `--node PATH` | Use an existing Node.js ≥ 20.6 instead of the private runtime |
@@ -322,3 +322,4 @@ config and database.
 | Login works but actions fail with 403 | A proxy is changing the `Host` header (see §5). |
 | Live updates stop behind a proxy | Disable buffering for `/api/stream`. |
 | Controller clocks are wrong | Server clock/timezone (`timedatectl`), `TZ` in `portal.env`, and the controller's time topic. |
+| Schedules run at the wrong hour | The timezone shown on the Schedules page is `TZ` in `portal.env` (or the system timezone). Fix it, then `sudo systemctl restart lighting-portal`. The server clock must be NTP-synced. |

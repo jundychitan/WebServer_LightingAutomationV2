@@ -17,6 +17,7 @@ import { TasmotaQueries } from '../src/tasmotaQueries.js';
 import { buildApp } from '../src/http/app.js';
 import { silentLogger } from '../src/log.js';
 import { TasmotaSim } from '../tools/sim-tasmota.js';
+import { Scheduler, ScheduleStore } from '../src/schedules.js';
 
 let broker: Aedes;
 let server: Server;
@@ -26,6 +27,9 @@ let portalMqtt: MqttService;
 let devices: DeviceStore;
 let history: HistoryStore;
 let queries: TasmotaQueries;
+let commands: CommandService;
+let bus: Bus;
+let db: ReturnType<typeof openDb>;
 let cookie: string;
 let sim: TasmotaSim;
 const TOPIC = 'tasmota_E2E001';
@@ -46,16 +50,16 @@ beforeAll(async () => {
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   url = `mqtt://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
-  const db = openDb(':memory:');
+  db = openDb(':memory:');
   migrate(db);
-  const bus = new Bus();
+  bus = new Bus();
   devices = new DeviceStore(db, 35_000);
   history = new HistoryStore(db);
   const ingest = new Ingestor(db, devices, history, bus, silentLogger,
     { commandMatchWindowMs: 15_000, onTasmotaSeen: (id) => queries.seen(id) });
   portalMqtt = new MqttService({ url, clientId: 'portal-tasmota-test' }, (t, p, r) => ingest.handle(t, p, r), silentLogger);
   queries = new TasmotaQueries(portalMqtt, devices, silentLogger, 50);
-  const commands = new CommandService(db, devices, portalMqtt, bus, silentLogger);
+  commands = new CommandService(db, devices, portalMqtt, bus, silentLogger);
   const auth = new AuthService(db, 30 * 60_000, silentLogger);
   await auth.createUser('admin', 'adminpass1', 'admin');
   app = await buildApp({ auth, devices, history, commands, bus, mqttConnected: () => portalMqtt.isConnected(), cookieSecure: false });
@@ -103,6 +107,25 @@ describe('portal ⇄ broker ⇄ Tasmota device', () => {
     await sim.pressButton();
     await waitFor(() => history.query({}).length === 2);
     expect(history.query({})[0]).toMatchObject({ state: 'OFF', origin: 'device', username: null });
+  });
+
+  it('runs a server-side schedule: publishes POWER at the due time and the device switches', async () => {
+    const pk = devices.list()[0]!.id;
+    const store = new ScheduleStore(db, devices, bus, silentLogger, { timeZone: 'UTC', graceMs: 300_000 });
+    const nextMinute = Math.ceil((Date.now() + 1000) / 60_000) * 60_000;
+    const hhmm = new Date(nextMinute).toISOString().slice(11, 16);
+    const s = store.create({ devicePk: pk, relayNo: 1, action: 'ON', time: hhmm, days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] },
+      { id: null, username: 'admin' });
+    expect(s.nextRunAt).toBe(nextMinute);
+    // The scheduler's clock is moved to the due time (the store keeps real time, so the schedule is active).
+    const scheduler = new Scheduler(store, commands, silentLogger, 1000, () => nextMinute + 200);
+    await scheduler.tick();
+    await waitFor(() => sim.power[0] === true);
+    const d = await waitFor(() => store.get(s.id)!.last?.confirmed && store.get(s.id));
+    expect(d.last).toMatchObject({ status: 'sent', dueAt: nextMinute, confirmed: true });
+    expect(history.query({})[0]).toMatchObject({ state: 'ON', origin: 'portal', username: `Schedule #${s.id}` });
+    await scheduler.tick();
+    expect(history.query({}).filter((e) => e.state === 'ON')).toHaveLength(2); // the earlier API switch + this run, no repeat
   });
 
   it('goes offline with stale readings when the device drops off (LWT from the broker)', async () => {

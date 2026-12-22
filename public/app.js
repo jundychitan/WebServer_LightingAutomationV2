@@ -33,6 +33,9 @@ const state = {
   pending: new Map(), // "id:relay" -> { target, timer }
   stream: null,
   historyNext: null,
+  schedules: new Map(), // id -> schedule DTO
+  schedClock: null, // { timeZone, utcOffset, now, graceS } of the server
+  schedFilter: sessionStorage.getItem('schedFilter') || '',
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -101,13 +104,14 @@ async function showApp(user, mqtt) {
   $$('[data-admin]').forEach((el) => { el.hidden = user.role !== 'admin'; });
   renderBroker();
   await loadDevices();
+  await loadSchedules();
   openStream();
   route();
 }
 
 function route() {
   let view = (location.hash || '#dashboard').slice(1);
-  if (!['dashboard', 'history', 'users', 'account'].includes(view)) view = 'dashboard';
+  if (!['dashboard', 'history', 'schedules', 'users', 'account'].includes(view)) view = 'dashboard';
   if (view === 'users' && state.user?.role !== 'admin') view = 'dashboard';
   $$('[data-view-panel]').forEach((s) => { s.hidden = s.dataset.viewPanel !== view; });
   $$('.tabs a').forEach((a) => {
@@ -116,6 +120,7 @@ function route() {
   });
   if (view === 'history') { loadHistoryOptions(); loadHistory(true); }
   if (view === 'users') loadUsers();
+  if (view === 'schedules') loadSchedules();
   document.title = `${view[0].toUpperCase()}${view.slice(1)} · Lighting Automation Portal`;
 }
 
@@ -137,7 +142,7 @@ function openStream() {
     if (e.type === 'hello') {
       state.mqtt = e.mqtt;
       renderBroker();
-      if (seenHello) loadDevices(); // reconnected: resync anything missed
+      if (seenHello) { loadDevices(); loadSchedules(); } // reconnected: resync anything missed
       seenHello = true;
     } else if (e.type === 'mqtt') {
       state.mqtt = e.connected;
@@ -149,6 +154,13 @@ function openStream() {
       renderDiagram();
     } else if (e.type === 'relay-event') {
       onLiveHistoryEvent(e.event);
+      if (schedulesVisible()) soon('sched-reload', loadSchedules, 800); // a device may have confirmed a scheduled run
+    } else if (e.type === 'schedule') {
+      state.schedules.set(e.schedule.id, e.schedule);
+      onSchedulesChanged();
+    } else if (e.type === 'schedule-removed') {
+      state.schedules.delete(e.id);
+      onSchedulesChanged();
     }
   };
   es.onerror = async () => {
@@ -182,6 +194,7 @@ function upsertDevice(d) {
   }
   applySearch();
   renderSummary();
+  if (schedulesVisible()) soon('sched-render', renderSchedules, 300); // online/offline notes
 }
 
 function announce(msg) {
@@ -263,6 +276,12 @@ function buildPanel(d) {
   });
   const web = h('a', { class: 'btn small', target: '_blank', rel: 'noopener noreferrer', text: 'Device web UI ↗' });
   actions.append(web, refresh);
+  // Server-run schedules of a Tasmota device (controllers run their own).
+  const sched = d.kind === 'tasmota' ? h('a', {
+    class: 'btn small', href: '#schedules', title: 'Schedules run by the portal for this device',
+    onclick: () => setSchedFilter(String(d.id)),
+  }) : null;
+  if (sched) actions.append(sched);
   let del = null;
   if (state.user?.role === 'admin' && d.kind === 'tasmota') {
     // Tasmota reports no location, so an admin names the panel and places it (controllers report both).
@@ -296,7 +315,7 @@ function buildPanel(d) {
     meter,
     list);
   const wrap = h('div', { class: 'panel-wrap', 'data-device': d.id }, panelEl);
-  const p = { el: wrap, panelEl, sig: panelSig(d), statusPill, meta, boards, staleNote, meter, del, refresh, web, relays, title: $(`#${titleId}`, panelEl) };
+  const p = { el: wrap, panelEl, sig: panelSig(d), statusPill, meta, boards, staleNote, meter, del, refresh, web, sched, relays, title: $(`#${titleId}`, panelEl) };
   state.panels.set(d.id, p);
   updatePanel(d, p);
   return wrap;
@@ -325,6 +344,7 @@ function updatePanel(d, p) {
   p.staleNote.textContent = online ? ''
     : `${offlineReason[d.connectivity.reason] ?? 'Offline'}. Relay states${d.meter ? ' and readings' : ''} shown are the last known.`;
   if (p.meter) renderMeter(p.meter, d);
+  if (p.sched) updateSchedLink(p.sched, d);
   p.staleNote.hidden = online;
   p.refresh.disabled = !online;
   // The controller serves its own configuration pages on its LAN address (taken from its heartbeat).
@@ -634,6 +654,254 @@ function confirmDelete(id) {
     }
   });
 }
+
+// ---------------------------------------------------------------------------------------------
+// Schedules: run by the server for Tasmota relays. Times are the server's wall-clock time (its TZ),
+// so they are always shown in the server's timezone, whatever the browser's timezone is.
+const DAYS = [['mon', 'Mon'], ['tue', 'Tue'], ['wed', 'Wed'], ['thu', 'Thu'], ['fri', 'Fri'], ['sat', 'Sat'], ['sun', 'Sun']];
+const timers = new Map();
+function soon(key, fn, ms) {
+  clearTimeout(timers.get(key));
+  timers.set(key, setTimeout(fn, ms));
+}
+const schedulesVisible = () => !$('#view-schedules').hidden;
+
+async function loadSchedules() {
+  try {
+    const { schedules, clock } = await api('GET', '/api/schedules');
+    state.schedules = new Map(schedules.map((s) => [s.id, s]));
+    state.schedClock = clock;
+    onSchedulesChanged();
+  } catch (e) {
+    if (e.status !== 401) toast(e.message, 'err');
+  }
+}
+
+function onSchedulesChanged() {
+  for (const [id, p] of state.panels) {
+    const d = state.devices.get(id);
+    if (p.sched && d) updateSchedLink(p.sched, d);
+  }
+  if (schedulesVisible()) renderSchedules();
+}
+
+function updateSchedLink(a, d) {
+  const n = [...state.schedules.values()].filter((s) => s.devicePk === d.id).length;
+  a.textContent = n ? `Schedules (${n})` : 'Schedules';
+  a.setAttribute('aria-label', `${a.textContent} for ${d.panelName}`);
+}
+
+function setSchedFilter(v) {
+  state.schedFilter = v;
+  sessionStorage.setItem('schedFilter', v);
+}
+
+/** A time in the server's timezone. */
+function fmtServer(ms, opts) {
+  try {
+    return new Date(ms).toLocaleString([], { timeZone: state.schedClock?.timeZone, ...opts });
+  } catch {
+    return new Date(ms).toLocaleString([], opts);
+  }
+}
+const fmtRun = (ms) => fmtServer(ms, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const fmtClock = (ms) => fmtServer(ms, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+
+function daysText(days) {
+  const k = days.join(',');
+  if (days.length === 7) return 'Every day';
+  if (k === 'mon,tue,wed,thu,fri') return 'Mon–Fri';
+  if (k === 'sat,sun') return 'Sat–Sun';
+  return DAYS.filter(([c]) => days.includes(c)).map(([, l]) => l).join(', ');
+}
+
+/** [text, detail, kind] for the latest run. "Done" only when the device confirmed the change. */
+function lastResult(s) {
+  if (s.retry) {
+    return [`Waiting to send (${fmtRun(s.retry.dueAt)})`, `${s.retry.error}. Retrying until ${fmtClock(s.retry.until)}.`, 'wait'];
+  }
+  const l = s.last;
+  if (!l) return ['Not run yet', '', ''];
+  const due = fmtRun(l.dueAt);
+  const late = l.at && l.at - l.dueAt > 5000 ? ` Sent ${Math.max(1, Math.round((l.at - l.dueAt) / 60000))} min late.` : '';
+  if (l.status === 'sending') return [`Sending (${due})`, '', 'wait'];
+  if (l.status === 'failed') return [`Failed (${due})`, l.error ?? '', 'bad'];
+  if (l.status === 'missed') return [`Missed (${due})`, l.error ?? '', 'bad'];
+  if (l.confirmed) return [`Done (${due})`, `The device switched ${s.action}.${late}`, 'ok'];
+  const relay = state.devices.get(s.devicePk)?.relays.find((r) => r.relayNo === s.relayNo);
+  if (relay && relay.state === (s.action === 'ON')) {
+    return [`Sent (${due})`, `Accepted by the broker; the device reports ${s.action}.${late}`, 'ok'];
+  }
+  return [`Sent (${due})`, `Accepted by the broker; the device has not confirmed ${s.action}.${late}`, 'wait'];
+}
+
+function renderSchedules() {
+  const c = state.schedClock;
+  const admin = state.user?.role === 'admin';
+  if (c) {
+    $('#sched-clock').replaceChildren(
+      document.createTextNode('All times are server time: '),
+      h('strong', { text: `${c.timeZone} (UTC${c.utcOffset})` }),
+      document.createTextNode(`, now ${fmtServer(Date.now(), { weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}. `),
+      h('span', { class: 'muted', text: `A run up to ${Math.round(c.graceS / 60)} min late (server restarting, device offline) is still sent; later it is recorded as missed.` }),
+    );
+  }
+  // Device filter: Tasmota devices, plus deleted ones that still have schedules.
+  const all = [...state.schedules.values()];
+  const opts = new Map();
+  for (const d of state.devices.values()) if (d.kind === 'tasmota') opts.set(String(d.id), d.panelName);
+  for (const s of all) if (!opts.has(String(s.devicePk))) opts.set(String(s.devicePk), `${s.device.panelName}${s.device.deleted ? ' (deleted)' : ''}`);
+  const sel = $('#sched-device');
+  sel.replaceChildren(h('option', { value: '', text: `All devices (${all.length} schedule${all.length === 1 ? '' : 's'})` }),
+    ...[...opts].sort((a, b) => a[1].localeCompare(b[1])).map(([v, t]) => h('option', { value: v, text: t })));
+  if (!opts.has(state.schedFilter)) state.schedFilter = '';
+  sel.value = state.schedFilter;
+
+  const rows = all.filter((s) => !state.schedFilter || String(s.devicePk) === state.schedFilter)
+    .sort((a, b) => a.device.panelName.localeCompare(b.device.panelName) || a.relayNo - b.relayNo || a.time.localeCompare(b.time));
+  $('#sched-body').replaceChildren(...rows.map((s) => {
+    const d = state.devices.get(s.devicePk);
+    const name = d?.panelName ?? s.device.panelName;
+    const relay = d?.relays.find((r) => r.relayNo === s.relayNo);
+    const relayName = relay?.name || s.relayName;
+    const warn = s.device.deleted ? 'Device deleted: runs will fail until it reports again'
+      : d && d.connectivity.status !== 'online' ? 'Device offline' : null;
+    const [res, detail, kind] = lastResult(s);
+    const enabled = admin
+      ? h('button', { type: 'button', class: 'switch', role: 'switch', 'aria-checked': String(s.enabled),
+        'aria-label': `Enabled: ${s.label || `${relayName} ${s.action} at ${s.time}`}`,
+        onclick: (e) => toggleSchedule(s, e.currentTarget) }, h('span', { class: 'knob' }), h('span', { class: 'lbl', text: s.enabled ? 'ON' : 'OFF' }))
+      : h('span', { text: s.enabled ? 'Yes' : 'No' });
+    return h('tr', { class: s.enabled ? '' : 'sched-off' },
+      h('td', {},
+        h('strong', { text: `${name} · ${relayName}` }),
+        h('span', { class: 'sub', text: [s.label, s.device.location ?? d?.location].filter(Boolean).join(' · ') || null }),
+        warn ? h('span', { class: 'sub result-bad', text: warn }) : null),
+      h('td', {}, h('span', { class: `action-tag${s.action === 'ON' ? ' on' : ''}`, text: s.action })),
+      h('td', {}, h('strong', { text: s.time }), h('span', { class: 'sub', text: daysText(s.days) })),
+      h('td', { text: s.nextRunAt ? fmtRun(s.nextRunAt) : '—' }),
+      h('td', {}, h('span', { class: kind ? `result-${kind}` : '', text: res }), detail ? h('span', { class: 'sub', text: detail }) : null),
+      h('td', {}, enabled),
+      admin ? h('td', {}, h('div', { class: 'panel-actions' },
+        h('button', { class: 'btn small', type: 'button', text: 'Edit…', onclick: () => scheduleDialog(s) }),
+        h('button', { class: 'btn small danger', type: 'button', text: 'Delete…', onclick: () => deleteSchedule(s) }))) : null);
+  }));
+  const empty = $('#sched-empty');
+  empty.hidden = rows.length > 0;
+  const tasmotaCount = [...state.devices.values()].filter((d) => d.kind === 'tasmota').length;
+  empty.textContent = all.length ? 'No schedules for this device.'
+    : tasmotaCount ? `No schedules yet.${admin ? ' Use New schedule to add one.' : ''}`
+      : 'No Tasmota devices yet. Schedules can be added once a Tasmota device has reported to the portal.';
+  $('#sched-new').disabled = tasmotaCount === 0;
+}
+
+async function toggleSchedule(s, btn) {
+  btn.disabled = true;
+  try {
+    const { schedule } = await api('PATCH', `/api/schedules/${s.id}`, { enabled: !s.enabled });
+    state.schedules.set(schedule.id, schedule);
+    renderSchedules();
+    toast(`Schedule ${schedule.enabled ? 'enabled' : 'disabled'}`, 'ok');
+  } catch (e) {
+    btn.disabled = false;
+    toast(e.message, 'err');
+  }
+}
+
+function deleteSchedule(s) {
+  const dlg = $('#confirm');
+  $('#confirm-title').textContent = 'Delete schedule?';
+  $('#confirm-body').replaceChildren(h('p', {
+    text: `${s.label ? `"${s.label}": ` : ''}${s.device.panelName} · ${s.relayName}, ${s.action} at ${s.time} (${daysText(s.days)}). Relay history is kept.`,
+  }));
+  dlg.returnValue = '';
+  dlg.showModal();
+  dlg.addEventListener('close', async function onClose() {
+    dlg.removeEventListener('close', onClose);
+    if (dlg.returnValue !== 'ok') return;
+    try {
+      await api('DELETE', `/api/schedules/${s.id}`);
+      state.schedules.delete(s.id);
+      onSchedulesChanged();
+      toast('Schedule deleted', 'ok');
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  });
+}
+
+/** Create (no argument) or edit a schedule (admins). */
+function scheduleDialog(s = null) {
+  const dlg = $('#schedule-dialog');
+  const c = state.schedClock;
+  $('#sd-title').textContent = s ? 'Edit schedule' : 'New schedule';
+  $('#sd-tz').textContent = c ? `Server time: ${c.timeZone} (UTC${c.utcOffset}).` : '';
+  $('#sd-error').textContent = '';
+  const devices = [...state.devices.values()].filter((d) => d.kind === 'tasmota')
+    .sort((a, b) => (a.location ?? '').localeCompare(b.location ?? '') || a.panelName.localeCompare(b.panelName));
+  const devSel = $('#sd-device');
+  devSel.replaceChildren(...devices.map((d) => h('option', { value: String(d.id),
+    text: `${d.panelName}${d.location ? ` (${d.location})` : ''}${d.connectivity.status === 'online' ? '' : ' - offline'}` })));
+  if (s && !devices.some((d) => d.id === s.devicePk)) {
+    devSel.append(h('option', { value: String(s.devicePk), text: `${s.device.panelName} (deleted)` }));
+  }
+  devSel.value = String(s?.devicePk ?? (state.schedFilter || devices[0]?.id || ''));
+  if (!devSel.value && devices[0]) devSel.value = String(devices[0].id);
+  const fillRelays = (keep) => {
+    const d = state.devices.get(Number(devSel.value));
+    const relays = d?.relays ?? (s ? [{ relayNo: s.relayNo, name: s.relayName }] : []);
+    $('#sd-relay').replaceChildren(...(relays.length ? relays.map((r) => h('option', { value: String(r.relayNo), text: relayLabel(r.name, r.relayNo) }))
+      : [h('option', { value: '', text: 'No relays reported yet', disabled: true })]));
+    if (keep && relays.some((r) => r.relayNo === keep)) $('#sd-relay').value = String(keep);
+  };
+  fillRelays(s?.relayNo);
+  devSel.onchange = () => fillRelays();
+  for (const r of $$('input[name="sd-action"]')) r.checked = r.value === (s?.action ?? 'ON');
+  $('#sd-time').value = s?.time ?? '';
+  const days = new Set(s?.days ?? DAYS.map(([c2]) => c2));
+  $('#sd-days').replaceChildren(...DAYS.map(([code, l]) => h('label', {},
+    h('input', { type: 'checkbox', value: code, checked: days.has(code) }), document.createTextNode(l))));
+  for (const b of $$('[data-preset]', dlg)) {
+    b.onclick = () => {
+      const want = { all: DAYS.map(([c2]) => c2), weekdays: ['mon', 'tue', 'wed', 'thu', 'fri'], weekend: ['sat', 'sun'] }[b.dataset.preset];
+      for (const cb of $$('#sd-days input')) cb.checked = want.includes(cb.value);
+    };
+  }
+  $('#sd-label').value = s?.label ?? '';
+  $('#sd-enabled').checked = s?.enabled ?? true;
+  $('#sd-cancel').onclick = () => dlg.close();
+  $('#sd-form').oninput = () => { $('#sd-error').textContent = ''; };
+  $('#sd-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const body = {
+      devicePk: Number(devSel.value),
+      relayNo: Number($('#sd-relay').value),
+      action: $('input[name="sd-action"]:checked').value,
+      time: $('#sd-time').value,
+      days: $$('#sd-days input:checked').map((cb) => cb.value),
+      label: $('#sd-label').value,
+      enabled: $('#sd-enabled').checked,
+    };
+    const err = !body.devicePk ? 'Choose a device' : !body.relayNo ? 'Choose a relay'
+      : !/^\d{2}:\d{2}$/.test(body.time) ? 'Enter a time' : !body.days.length ? 'Pick at least one day' : '';
+    if (err) { $('#sd-error').textContent = err; return; }
+    try {
+      const { schedule } = s ? await api('PATCH', `/api/schedules/${s.id}`, body) : await api('POST', '/api/schedules', body);
+      state.schedules.set(schedule.id, schedule);
+      onSchedulesChanged();
+      dlg.close();
+      toast(s ? 'Schedule saved' : `Schedule added. Next run: ${schedule.nextRunAt ? fmtRun(schedule.nextRunAt) : '—'}`, 'ok');
+    } catch (ex) {
+      $('#sd-error').textContent = ex.message;
+    }
+  };
+  dlg.showModal();
+}
+
+$('#sched-new').addEventListener('click', () => scheduleDialog());
+$('#sched-device').addEventListener('change', (e) => { setSchedFilter(e.target.value); renderSchedules(); });
+// Keeps "now", "next run" and retry texts current while the page is open.
+setInterval(() => { if (state.user && schedulesVisible()) renderSchedules(); }, 30_000);
 
 // ---------------------------------------------------------------------------------------------
 // History: the same Location -> Device -> Relay finder as the dashboard, applied by the server
