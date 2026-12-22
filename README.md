@@ -8,6 +8,9 @@ It talks to the controllers only over MQTT, exactly as that firmware documents i
 
 * **Auto-enrollment:** a controller appears the first time the portal receives a valid status or telemetry message from it. It stays listed while it is offline.
 * **Single-line diagram:** one block per physical **location**, a panel per controller (**panel name**), and every relay with its name and state. Relays can be switched ON/OFF.
+* **Relay pages:** a panel with more than 8 relays lists them in pages (‹ 1 2 3 4 ›, "Relays 9–16 of 32"). **Per page**
+  (8, 16, 32 or All) is chosen per panel and remembered in that browser. While a search is active, the pages cover only
+  the matching relays, and changing the search goes back to page 1, so a match is never hidden on another page.
 * **Find a relay (drill-down):** pick a **Location**, then a **Device** (the list only shows panels in that location; picking a device first also selects its location), then type a **Relay** name or number (suggestions list the relays in scope). **Match** sets how the relay text is compared:
   * **Whole word** (default): each word you type must be a complete word of the relay name, or the relay number. `3` finds "Circuit 3" and relay 3, not "Circuit 13"; `lobby` finds "Lobby Lights", not "Lobbyist".
   * **Any part of word**: each word may be part of a word or of the relay number. `lob` finds "Lobby Lights"; `3` also finds relays 13, 23 and 30–32.
