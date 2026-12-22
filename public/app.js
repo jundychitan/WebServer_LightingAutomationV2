@@ -287,7 +287,7 @@ function buildPanel(d) {
   let del = null;
   if (state.user?.role === 'admin' && d.kind === 'tasmota') {
     // Tasmota reports no location, so an admin names the panel and places it (controllers report both).
-    actions.append(h('button', { class: 'btn small', type: 'button', text: 'Edit…', title: 'Panel name and location', onclick: () => editDevice(d.id) }));
+    actions.append(h('button', { class: 'btn small', type: 'button', text: 'Edit…', title: 'Panel name, location and relay names', onclick: () => editDevice(d.id) }));
   }
   if (state.user?.role === 'admin') {
     del = h('button', { class: 'btn small danger', type: 'button', text: 'Delete…', onclick: () => confirmDelete(d.id) });
@@ -330,14 +330,15 @@ function updatePanel(d, p) {
   p.statusPill.className = `pill ${online ? 'ok' : 'bad'}`;
   p.statusPill.textContent = online ? 'Online' : 'Offline';
   p.statusPill.title = online ? 'Device is reporting' : offlineReason[d.connectivity.reason] ?? 'Offline';
-  p.meta.replaceChildren(
+  // Filtered: replaceChildren() would show a null (field not reported yet) as the text "null".
+  p.meta.replaceChildren(...[
     d.kind === 'tasmota'
       ? h('span', { class: 'kind', text: `Tasmota${d.fw ? ` ${d.fw}` : ''}${d.model ? ` · ${d.model}` : ''}` }) : null,
     h('span', { text: `${d.kind === 'tasmota' ? 'Topic' : 'ID'} ${d.deviceId}` }),
     d.ip ? h('span', { text: `IP ${d.ip}` }) : null,
     d.rssi !== null ? h('span', { text: `RSSI ${d.rssi} dBm` }) : null,
     h('span', { text: `Last seen ${fmtAgo(d.lastSeenAt)}` }),
-  );
+  ].filter(Boolean));
   p.boards.replaceChildren(...(d.modulesEnabled ?? []).map((en, i) => {
     if (!en) return null;
     const up = d.modulesOnline?.[i] !== false;
@@ -596,7 +597,7 @@ function renderMeter(el, d) {
   );
 }
 
-// Panel name and location of a Tasmota device (admins).
+// Panel name, location and relay names of a Tasmota device (admins).
 function editDevice(id) {
   const d = state.devices.get(id);
   if (!d) return;
@@ -608,6 +609,14 @@ function editDevice(id) {
   $('#edit-location').value = d.location ?? '';
   $('#edit-locations').replaceChildren(...[...new Set([...state.devices.values()].map((x) => x.location?.trim()).filter(Boolean))]
     .sort((a, b) => a.localeCompare(b)).map((l) => h('option', { value: l })));
+  // One name per relay the device reports; empty = "Relay <n>".
+  $('#edit-relays').replaceChildren(...d.relays.map((r) => {
+    const id2 = `edit-relay-${r.relayNo}`;
+    return h('div', { class: 'edit-relay' },
+      h('label', { for: id2, text: `Relay ${r.relayNo}` }),
+      h('input', { id: id2, 'data-relay': String(r.relayNo), maxlength: '64', autocomplete: 'off', placeholder: `Relay ${r.relayNo}`, value: r.name ?? '' }));
+  }));
+  $('#edit-relays-set').hidden = d.relays.length === 0;
   $('#edit-error').textContent = '';
   dlg.returnValue = '';
   dlg.showModal();
@@ -616,7 +625,8 @@ function editDevice(id) {
   form.onsubmit = async (e) => {
     e.preventDefault(); // Save (also by pressing Enter)
     try {
-      const r = await api('PATCH', `/api/devices/${id}`, { name: $('#edit-name').value, location: $('#edit-location').value });
+      const relays = $$('#edit-relays input').map((i) => ({ relayNo: Number(i.dataset.relay), name: i.value }));
+      const r = await api('PATCH', `/api/devices/${id}`, { name: $('#edit-name').value, location: $('#edit-location').value, relays });
       if (r.device) upsertDevice(r.device);
       dlg.close('ok');
       toast('Saved', 'ok');

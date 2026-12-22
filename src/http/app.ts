@@ -193,7 +193,11 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const { id } = idParam.parse(req.params);
     const text = z.string().max(64, 'At most 64 characters')
       .refine((v) => !/[\u0000-\u001f\u007f]/.test(v), 'Control characters are not allowed').nullable();
-    const body = z.object({ name: text.optional(), location: text.optional() }).strict().parse(req.body);
+    const body = z.object({
+      name: text.optional(),
+      location: text.optional(),
+      relays: z.array(z.object({ relayNo: z.number().int().min(1).max(32), name: text }).strict()).max(32).optional(),
+    }).strict().parse(req.body);
     commands.updateDevice(id, body, actor(req));
     return { device: devices.get(id) };
   });
