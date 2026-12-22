@@ -10,7 +10,8 @@ export interface Publisher {
   publish(topic: string, payload: string, opts: { qos: 0 | 1; retain: boolean }): Promise<void>;
 }
 
-export interface Actor { id: number; username: string }
+/** Who sends a command. A server-run schedule has no user id; its username names the schedule. */
+export interface Actor { id: number | null; username: string }
 
 /** A failure the API reports to the client with this HTTP status. */
 export class ServiceError extends Error {
@@ -46,7 +47,11 @@ export class CommandService {
    * The relay state is NOT changed here: it changes when the device confirms (controller: stat/event,
    * sent after the relay board acknowledged; Tasmota: stat/<topic>/RESULT and POWER).
    */
-  async switchRelay(devicePk: number, relayNo: number, on: boolean, actor: Actor): Promise<{ commandId: number }> {
+  async switchRelay(
+    devicePk: number, relayNo: number, on: boolean, actor: Actor,
+    /** Called synchronously after all checks, right before publishing (schedules claim their run here). */
+    opts: { beforePublish?: (commandId: number) => void } = {},
+  ): Promise<{ commandId: number }> {
     const d = this.activeDevice(devicePk);
     const dto = this.devices.toDTO(d, this.now());
     if (!dto.relays.some((r) => r.relayNo === relayNo)) {
@@ -68,6 +73,12 @@ export class CommandService {
     const res = this.db.prepare(`INSERT INTO commands (device_pk, relay_no, requested_state, user_id, username, sent_at)
       VALUES (?, ?, ?, ?, ?, ?)`).run(d.id, relayNo, on ? 1 : 0, actor.id, actor.username, this.now());
     const commandId = Number(res.lastInsertRowid);
+    try {
+      opts.beforePublish?.(commandId);
+    } catch (err) {
+      this.db.prepare('DELETE FROM commands WHERE id = ?').run(commandId); // not sent: must not match a device change
+      throw err;
+    }
     try {
       await this.mqtt.publish(topic, on ? 'ON' : 'OFF', { qos: 1, retain: false });
     } catch (err) {

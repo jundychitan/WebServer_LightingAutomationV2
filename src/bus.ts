@@ -1,11 +1,14 @@
 import { EventEmitter } from 'node:events';
 import type { DeviceDTO } from './devices.js';
+import type { ScheduleDTO } from './schedules.js';
 
 export type BusEvent =
   | { type: 'device'; device: DeviceDTO }
   | { type: 'device-removed'; id: number }
   | { type: 'relay-event'; event: unknown }
-  | { type: 'mqtt'; connected: boolean };
+  | { type: 'mqtt'; connected: boolean }
+  | { type: 'schedule'; schedule: ScheduleDTO }
+  | { type: 'schedule-removed'; id: number };
 
 /** In-process fan-out of live changes to SSE clients. */
 export class Bus {

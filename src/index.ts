@@ -10,6 +10,7 @@ import { Ingestor } from './ingest.js';
 import { MqttService } from './mqttService.js';
 import { TimeBroadcaster } from './timeSync.js';
 import { TasmotaQueries } from './tasmotaQueries.js';
+import { Scheduler, ScheduleStore } from './schedules.js';
 import { buildApp, startConnectivityWatcher } from './http/app.js';
 
 const cfg = loadConfig();
@@ -48,6 +49,11 @@ const mqtt = new MqttService(
 tasmota = new TasmotaQueries(mqtt, devices, log);
 timeSync = new TimeBroadcaster(mqtt, cfg.timeSyncTopic, cfg.timeSyncIntervalMs, log);
 const commands = new CommandService(db, devices, mqtt, bus, log);
+if (process.env.TZ && cfg.timeZone !== process.env.TZ.replace(/^:/, '')) {
+  log.warn({ TZ: process.env.TZ, using: cfg.timeZone }, 'TZ is not a known timezone; schedules use the zone shown');
+}
+const schedules = new ScheduleStore(db, devices, bus, log, { timeZone: cfg.timeZone, graceMs: cfg.scheduleGraceMs });
+const scheduler = new Scheduler(schedules, commands, log);
 
 const generated = await auth.bootstrap(cfg.initialAdminPassword);
 if (generated) {
@@ -55,11 +61,12 @@ if (generated) {
 }
 
 const app = await buildApp({
-  auth, devices, history, commands, bus, logger: log, cookieSecure: cfg.cookieSecure,
+  auth, devices, history, commands, schedules, bus, logger: log, cookieSecure: cfg.cookieSecure,
   mqttConnected: () => mqtt.isConnected(),
 });
 timeSync.start();
 mqtt.start();
+scheduler.start();
 const stopWatcher = startConnectivityWatcher(devices, bus);
 const purge = setInterval(() => auth.purgeExpiredSessions(), 60 * 60_000);
 
@@ -70,6 +77,7 @@ async function shutdown(signal: string) {
   stopWatcher();
   timeSync?.stop();
   tasmota?.stop();
+  scheduler.stop();
   clearInterval(purge);
   await app.close();
   await mqtt.stop();

@@ -41,6 +41,7 @@
         <ul class="tabs" role="list">
           <li><a href="#dashboard" data-view="dashboard">Dashboard</a></li>
           <li><a href="#history" data-view="history">History</a></li>
+          <li><a href="#schedules" data-view="schedules">Schedules</a></li>
           <li data-admin hidden><a href="#users" data-view="users">Users</a></li>
           <li><a href="#account" data-view="account">Account</a></li>
         </ul>
@@ -165,6 +166,32 @@
         <button id="history-more" class="btn" hidden>Load older events</button>
       </section>
 
+      <!-- Schedules (server-run, Tasmota) -->
+      <section id="view-schedules" data-view-panel="schedules" aria-labelledby="sched-title" hidden>
+        <div class="toolbar">
+          <h1 id="sched-title">Schedules</h1>
+          <button id="sched-new" class="btn primary" type="button" data-admin hidden>New schedule</button>
+        </div>
+        <p class="muted">Schedules for Tasmota relays are run by this server, which sends the ON/OFF command at the set time.
+          Relay controllers run their own schedules (set on the controller's web page).</p>
+        <p id="sched-clock" class="sched-clock"></p>
+        <div class="toolbar sched-filter">
+          <label for="sched-device">Device</label>
+          <select id="sched-device"></select>
+        </div>
+        <div class="table-wrap">
+          <table class="data schedules">
+            <thead><tr>
+              <th scope="col">Device · relay</th><th scope="col">Action</th><th scope="col">When</th>
+              <th scope="col">Next run</th><th scope="col">Last result</th><th scope="col">Enabled</th>
+              <th scope="col" data-admin hidden>Actions</th>
+            </tr></thead>
+            <tbody id="sched-body"></tbody>
+          </table>
+        </div>
+        <p id="sched-empty" class="muted" hidden></p>
+      </section>
+
       <!-- Users -->
       <section id="view-users" data-view-panel="users" aria-labelledby="users-title" hidden>
         <h1 id="users-title">Users</h1>
@@ -217,6 +244,40 @@
       <p id="edit-error" class="error" role="alert"></p>
       <div class="dialog-actions">
         <button type="button" class="btn" id="edit-cancel">Cancel</button>
+        <button value="ok" class="btn primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="schedule-dialog" aria-labelledby="sd-title">
+    <form method="dialog" class="edit-form" id="sd-form" novalidate>
+      <h2 id="sd-title">New schedule</h2>
+      <p class="muted" id="sd-tz"></p>
+      <label for="sd-device">Device</label>
+      <select id="sd-device" required></select>
+      <label for="sd-relay">Relay</label>
+      <select id="sd-relay" required></select>
+      <fieldset class="sd-action">
+        <legend>Action</legend>
+        <label><input type="radio" name="sd-action" value="ON" checked> Switch ON</label>
+        <label><input type="radio" name="sd-action" value="OFF"> Switch OFF</label>
+      </fieldset>
+      <label for="sd-time">Time (server time)</label>
+      <input id="sd-time" type="time" step="60" required>
+      <fieldset class="sd-days">
+        <legend>Days</legend>
+        <div class="sd-day-boxes" id="sd-days"></div>
+        <div class="sd-presets">
+          <button type="button" class="btn small" data-preset="all">Every day</button>
+          <button type="button" class="btn small" data-preset="weekdays">Mon–Fri</button>
+          <button type="button" class="btn small" data-preset="weekend">Sat–Sun</button>
+        </div>
+      </fieldset>
+      <label for="sd-label">Label (optional)</label>
+      <input id="sd-label" maxlength="64" autocomplete="off" placeholder="e.g. Corridor lights on">
+      <label class="sd-enabled"><input type="checkbox" id="sd-enabled" checked> Enabled</label>
+      <p id="sd-error" class="error" role="alert"></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn" id="sd-cancel">Cancel</button>
         <button value="ok" class="btn primary">Save</button>
       </div>
     </form>

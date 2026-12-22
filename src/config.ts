@@ -19,6 +19,10 @@ export interface Config {
   /** Shared server-time topic the controllers listen on; '' = do not broadcast. */
   timeSyncTopic: string;
   timeSyncIntervalMs: number;
+  /** IANA timezone of the server (TZ), used for schedules. */
+  timeZone: string;
+  /** A scheduled run up to this late is still sent (and retried); later it is recorded as missed. */
+  scheduleGraceMs: number;
 }
 
 function int(name: string, def: number, min = 0): number {
@@ -47,5 +51,8 @@ export function loadConfig(env = process.env): Config {
     // Unset = the firmware default topic; set to an empty value to turn the broadcast off.
     timeSyncTopic: (env.TIME_SYNC_TOPIC ?? 'server_data/timeSync').trim(),
     timeSyncIntervalMs: int('TIME_SYNC_INTERVAL_S', 300, 10) * 1000,
+    // The process timezone (TZ, as set by the installer's --tz), the same one the time broadcast uses.
+    timeZone: new Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+    scheduleGraceMs: int('SCHEDULE_GRACE_S', 300, 0) * 1000,
   };
 }
