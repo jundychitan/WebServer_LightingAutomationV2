@@ -116,8 +116,13 @@ main:focus { outline: none; }
 /* Dashboard toolbar */
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.5rem; margin-bottom: 1rem; }
 .toolbar h1 { margin: 0; }
-.search { display: flex; align-items: center; gap: .5rem; flex: 1 1 320px; }
-.search input { flex: 1; min-width: 0; }
+.finder { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .5rem .75rem; flex: 1 1 520px; }
+.finder .field { display: flex; flex-direction: column; gap: .2rem; flex: 1 1 160px; min-width: 0; }
+.finder .field.grow { flex: 2 1 200px; }
+.finder label { font-size: .8rem; font-weight: 600; color: var(--muted); }
+.finder select, .finder input { width: 100%; min-width: 0; }
+.finder #search-count { flex-basis: 100%; font-size: .85rem; }
+.finder #search-count:empty { display: none; }
 .summary { font-size: .9rem; }
 
 /* Single-line diagram */
@@ -144,6 +149,8 @@ main:focus { outline: none; }
 .panel-title h3 { margin: 0; font-size: 1.05rem; }
 .panel-meta { font-size: .8rem; color: var(--muted); display: flex; flex-wrap: wrap; gap: .2rem .8rem; }
 .panel-actions { display: flex; gap: .4rem; flex-wrap: wrap; }
+.panel-actions a.btn { text-decoration: none; }
+.panel-actions a.btn[hidden] { display: none; }
 .boards { display: flex; gap: .3rem; flex-wrap: wrap; }
 .board { font-size: .72rem; padding: 0 .35rem; border-radius: 4px; border: 1px solid var(--line); }
 .board.down { color: var(--bad); border-color: var(--bad); background: var(--bad-bg); }
@@ -164,7 +171,6 @@ main:focus { outline: none; }
 .relay.on .sym { color: var(--on); }
 .relay-name { min-width: 0; }
 .relay-name .n { font-weight: 600; overflow-wrap: anywhere; }
-.relay-name .no { font-size: .78rem; color: var(--muted); }
 .relay-name mark { background: var(--on-bg); color: inherit; border-radius: 2px; }
 
 /* Relay switch (role="switch"): text + shape, not colour alone */

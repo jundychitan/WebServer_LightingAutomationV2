@@ -215,3 +215,23 @@ describe('deleted devices', () => {
     expect(ctx.history.query({ devicePk: pk })).toHaveLength(1);
   });
 });
+
+describe('device web UI link', () => {
+  it('links to http://<ip>/ from the heartbeat, only for a usable IPv4 address', async () => {
+    const { deviceWebUrl } = await import('../src/devices.js');
+    expect(deviceWebUrl('192.168.1.50')).toBe('http://192.168.1.50/');
+    expect(deviceWebUrl(' 10.0.0.5 ')).toBe('http://10.0.0.5/');
+    for (const bad of [null, '', '0.0.0.0', '127.0.0.1', '255.255.255.255', '224.0.0.1', '300.1.1.1',
+      '192.168.1', 'evil.example', 'javascript:alert(1)', '192.168.1.5/x', '192.168.1.5:8080']) {
+      expect(deviceWebUrl(bad), String(bad)).toBeNull();
+    }
+  });
+
+  it('is part of the device data, and disappears when the device reports no IP', () => {
+    const ctx = makeCtx();
+    ctx.ingest.handle(HB, heartbeat({ ip: '192.168.1.77' }));
+    expect(ctx.devices.list()[0]!.webUrl).toBe('http://192.168.1.77/');
+    ctx.ingest.handle(HB, heartbeat({ ip: '' })); // firmware sends "" when WiFi is not connected
+    expect(ctx.devices.list()[0]!.webUrl).toBeNull();
+  });
+});

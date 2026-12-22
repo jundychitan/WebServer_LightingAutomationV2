@@ -53,6 +53,8 @@ export interface DeviceDTO {
   mac: string | null;
   fw: string | null;
   ip: string | null;
+  /** Link to the controller's own web UI (http://<ip>/), or null without a usable IP. */
+  webUrl: string | null;
   rssi: number | null;
   uptimeS: number | null;
   deviceTime: string | null;
@@ -81,6 +83,19 @@ function jsonBools(s: string | null): boolean[] | null {
  * Online = the device's Last Will is not "Offline" and a live (non-retained) message arrived within
  * offlineAfterMs. Retained messages replayed by the broker never count as a sign of life.
  */
+/**
+ * The controller's own web UI is served on http://<station IP>/ (firmware config.h HTTP_PORT = 80).
+ * The IP comes from the device's heartbeat, so only a plain, usable IPv4 address becomes a link.
+ */
+export function deviceWebUrl(ip: string | null): string | null {
+  if (!ip) return null;
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip.trim());
+  if (!m) return null;
+  const o = m.slice(1).map(Number);
+  if (o.some((n) => n > 255) || o[0] === 0 || o[0]! >= 224 || o[0] === 127) return null;
+  return `http://${o.join('.')}/`;
+}
+
 export function connectivity(d: DeviceRow, now: number, offlineAfterMs: number): Connectivity {
   if (d.lwt === 'Offline' && (d.lwt_at ?? 0) >= (d.last_seen_at ?? 0)) {
     return { status: 'offline', reason: 'lwt-offline' };
@@ -137,6 +152,7 @@ export class DeviceStore {
       mac: d.mac,
       fw: d.fw,
       ip: d.ip,
+      webUrl: deviceWebUrl(d.ip),
       rssi: d.rssi,
       uptimeS: d.uptime_s,
       deviceTime: d.device_time,
