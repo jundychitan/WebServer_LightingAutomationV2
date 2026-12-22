@@ -6,10 +6,14 @@ It talks to the controllers only over MQTT, exactly as that firmware documents i
 
 * **Auto-enrollment:** a controller appears the first time the portal receives a valid status or telemetry message from it. It stays listed while it is offline.
 * **Single-line diagram:** one block per physical **location**, a panel per controller (**panel name**), and every relay with its name and state. Relays can be switched ON/OFF.
-* **Find a relay (drill-down):** pick a **Location**, then a **Device** (the list only shows panels in that location; picking a device first also selects its location), then type a **Relay** name or number (suggestions list the relays in scope; a number matches whole numbers only, so `3` finds relay 3, not 13). Press `/` to jump to the relay box, Enter to focus the first matching switch, Esc to clear the relay text, and **Clear** to reset all three. The filter is remembered for the browser tab.
+* **Find a relay (drill-down):** pick a **Location**, then a **Device** (the list only shows panels in that location; picking a device first also selects its location), then type a **Relay** name or number (suggestions list the relays in scope). **Match** sets how the relay text is compared:
+  * **Whole word** (default): each word you type must be a complete word of the relay name, or the relay number. `3` finds "Circuit 3" and relay 3, not "Circuit 13"; `lobby` finds "Lobby Lights", not "Lobbyist".
+  * **Any part of word**: each word may be part of a word or of the relay number. `lob` finds "Lobby Lights"; `3` also finds relays 13, 23 and 30–32.
+
+  Several words must all match (`lobby lights`), in any order and any case. Press `/` to jump to the relay box, Enter to focus the first matching switch, Esc to clear the relay text, and **Clear** to reset the location, device and relay. The filter is remembered for the browser tab.
 * **Theme:** choose **Auto** (follow the device's light/dark setting), **Light** or **Dark** from the Theme menu in the top bar or on the sign-in page. The choice is saved in that browser on that device, so it stays after logging out or restarting; other devices keep their own setting.
 * **Device web UI:** each panel has a **Device web UI ↗** link to the controller's own configuration pages at `http://<ip>/`, using the IP address from its last heartbeat. The link is hidden while the device reports no IP. It opens from a browser that can reach the controller's network, and the controller asks for its own login.
-* **History:** every relay state change, with device, relay, state, time and origin (portal vs device). Filters, paging and CSV export for reports.
+* **History:** every relay state change, with device, relay, state, time and origin (portal vs device). It uses the same **Location → Device → Relay** finder and **Match** setting as the dashboard, plus origin, date range and initial-state filters. The menus list what has been recorded, including deleted devices and earlier names and locations; Location is the one recorded with each event. Results update as you type, and paging and **Export CSV** cover exactly the filtered events.
 * **Device deletion** for controllers that were removed. History is kept.
 * **Login** with two roles (Admin / User).
 * **Server time broadcast** on the controllers' shared time topic, so their clocks (and schedules) stay correct.
@@ -163,7 +167,7 @@ mask is the device's confirmed state, so a missed change is still recorded (`det
 Its timestamp is when the portal noticed it.
 
 Reports: **History → Export CSV** downloads all events matching the filters (UTC times), or call
-`GET /api/history.csv?device=&relay=&origin=portal|device&from=&to=&baseline=1` (ISO dates or epoch ms).
+`GET /api/history.csv?location=&device=&q=&match=word|part&origin=portal|device&from=&to=&baseline=1` (ISO dates or epoch ms).
 
 ## Deleting a device
 
@@ -208,7 +212,8 @@ All endpoints except `/api/login` and `/api/health` need a session cookie. Error
 | `POST /api/devices/:id/relays/:n` `{state:"ON"\|"OFF"}` | Switch. `202` = sent; the change arrives via the stream when confirmed. |
 | `POST /api/devices/:id/refresh` | Publish `cmnd/<id>/state` |
 | `DELETE /api/devices/:id` | Admin. Offline devices only. |
-| `GET /api/history`, `GET /api/history.csv` | Query: `device, relay, origin, from, to, baseline, limit, before` |
+| `GET /api/history`, `GET /api/history.csv` | Query: `location` (as recorded) or `unassigned=1`, `device`, `q` (relay name/number text) with `match=word\|part` (default `word`), `relay` (number), `origin`, `from`, `to`, `baseline`, `limit`, `before` |
+| `GET /api/history/options` | Devices, locations and relay names found in the history (for the filter menus) |
 | `GET /api/stream` | Server-Sent Events: `device`, `device-removed`, `relay-event`, `mqtt` |
 | `POST /api/account/password` `{current,next}` | Own password |
 | `GET/POST /api/users`, `PATCH /api/users/:id` `{role}`, `POST /api/users/:id/password`, `DELETE /api/users/:id` | Admin |

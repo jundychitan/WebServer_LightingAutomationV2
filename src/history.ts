@@ -1,4 +1,5 @@
 import type { DB } from './db/index.js';
+import { relayMatches, type MatchMode } from './relayMatch.js';
 
 export interface EventRow {
   id: number;
@@ -63,8 +64,15 @@ function toDTO(r: JoinedRow): HistoryEvent {
 const SELECT = `SELECT e.*, d.device_id, d.deleted_at FROM relay_events e JOIN devices d ON d.id = e.device_pk`;
 
 export interface HistoryQuery {
+  /** Location recorded with the event (as shown in the history table); exact match. */
+  location?: string;
+  /** Only events recorded without a location ("Unassigned location"). */
+  unassigned?: boolean;
   devicePk?: number;
   relayNo?: number;
+  /** Relay name/number search text, matched by the shared rule in public/relay-match.js. */
+  relayText?: string;
+  match?: MatchMode;
   origin?: 'device' | 'portal';
   from?: number; // inclusive, epoch ms
   to?: number; // exclusive, epoch ms
@@ -73,8 +81,32 @@ export interface HistoryQuery {
   beforeId?: number; // keyset pagination: rows with id < beforeId
 }
 
+/** Choices for the history filter menus: what has actually been recorded. */
+export interface HistoryOptions {
+  devices: { id: number; deviceId: string; panelName: string; deleted: boolean }[];
+  /** Distinct (device, location, relay) combinations found in the history. */
+  relays: { device: number; location: string | null; relayNo: number; relayName: string | null }[];
+}
+
 export class HistoryStore {
-  constructor(private db: DB) {}
+  constructor(private db: DB) {
+    // Lets SQL apply the same relay search rule as the browser, so paging and CSV stay exact.
+    db.function('relay_match', { deterministic: true }, (name, no, text, mode) =>
+      relayMatches(name as string | null, Number(no), String(text), mode === 'part' ? 'part' : 'word') ? 1 : 0);
+  }
+
+  options(): HistoryOptions {
+    const devices = (this.db.prepare(
+      `SELECT d.id, d.device_id, d.name, d.deleted_at FROM devices d
+        WHERE EXISTS (SELECT 1 FROM relay_events e WHERE e.device_pk = d.id)`,
+    ).all() as { id: number; device_id: string; name: string | null; deleted_at: number | null }[])
+      .map((d) => ({ id: d.id, deviceId: d.device_id, panelName: d.name?.trim() || d.device_id, deleted: d.deleted_at !== null }));
+    const relays = (this.db.prepare(
+      `SELECT DISTINCT device_pk, NULLIF(TRIM(location), '') AS location, relay_no, relay_name FROM relay_events`,
+    ).all() as { device_pk: number; location: string | null; relay_no: number; relay_name: string | null }[])
+      .map((r) => ({ device: r.device_pk, location: r.location, relayNo: r.relay_no, relayName: r.relay_name }));
+    return { devices, relays };
+  }
 
   get(id: number): HistoryEvent | undefined {
     const r = this.db.prepare(`${SELECT} WHERE e.id = ?`).get(id) as JoinedRow | undefined;
@@ -84,8 +116,14 @@ export class HistoryStore {
   private where(q: HistoryQuery): { sql: string; args: unknown[] } {
     const w: string[] = [];
     const args: unknown[] = [];
+    if (q.unassigned) w.push("COALESCE(TRIM(e.location), '') = ''");
+    else if (q.location) { w.push('TRIM(e.location) = ?'); args.push(q.location.trim()); }
     if (q.devicePk !== undefined) { w.push('e.device_pk = ?'); args.push(q.devicePk); }
     if (q.relayNo !== undefined) { w.push('e.relay_no = ?'); args.push(q.relayNo); }
+    if (q.relayText?.trim()) {
+      w.push('relay_match(e.relay_name, e.relay_no, ?, ?) = 1');
+      args.push(q.relayText, q.match ?? 'word');
+    }
     if (q.origin) { w.push('e.origin = ?'); args.push(q.origin); }
     if (q.from !== undefined) { w.push('e.occurred_at >= ?'); args.push(q.from); }
     if (q.to !== undefined) { w.push('e.occurred_at < ?'); args.push(q.to); }
