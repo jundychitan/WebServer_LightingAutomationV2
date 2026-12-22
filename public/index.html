@@ -108,7 +108,7 @@
 
       <!-- History -->
       <section id="view-history" data-view-panel="history" aria-labelledby="hist-title" hidden>
-        <h1 id="hist-title">Relay history</h1>
+        <h1 id="hist-title">History</h1>
         <form id="history-form" class="filters card">
           <div class="finder" role="search" aria-label="Find relay history">
             <div class="field">
@@ -132,6 +132,14 @@
               </select>
             </div>
             <button id="h-clear" class="btn" type="button">Clear</button>
+          </div>
+          <div>
+            <label for="h-type">Show</label>
+            <select id="h-type" name="type">
+              <option value="">All events</option>
+              <option value="relay">Relay changes</option>
+              <option value="connection">Online / offline</option>
+            </select>
           </div>
           <div>
             <label for="h-origin">Origin</label>
@@ -160,7 +168,7 @@
         </form>
         <div class="table-wrap">
           <table class="data">
-            <caption class="visually-hidden">Relay state changes, newest first</caption>
+            <caption class="visually-hidden">Relay state changes and devices going offline or back online, newest first</caption>
             <thead><tr>
               <th scope="col">Time</th><th scope="col">Location</th><th scope="col">Panel</th>
               <th scope="col">Relay</th><th scope="col">State</th><th scope="col">Origin</th><th scope="col">Detail</th>

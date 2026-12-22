@@ -21,7 +21,7 @@ It talks to the controllers only over MQTT, exactly as that firmware documents i
   any difference between the browser's clock and the server's (hover it to see that difference).
 * **Theme:** choose **Auto** (follow the device's light/dark setting), **Light** or **Dark** from the Theme menu in the top bar or on the sign-in page. The choice is saved in that browser on that device, so it stays after logging out or restarting; other devices keep their own setting.
 * **Device web UI:** each panel has a **Device web UI ↗** link to the controller's own configuration pages at `http://<ip>/`, using the IP address from its last heartbeat. The link is hidden while the device reports no IP. It opens from a browser that can reach the controller's network, and the controller asks for its own login.
-* **History:** every relay state change, with device, relay, state, time and origin (portal vs device). It uses the same **Location → Device → Relay** finder and **Match** setting as the dashboard, plus origin, date range and initial-state filters. The menus list what has been recorded, including deleted devices and earlier names and locations; Location is the one recorded with each event. Results update as you type, and paging and **Export CSV** cover exactly the filtered events.
+* **History:** every relay state change, with device, relay, state, time and origin (portal vs device), and every time a device **goes offline or comes back online** (with the reason and how long it was offline). It uses the same **Location → Device → Relay** finder and **Match** setting as the dashboard, plus **Show** (all events, relay changes, or online/offline), origin, date range and initial-state filters. The menus list what has been recorded, including deleted devices and earlier names and locations; Location is the one recorded with each event. Results update as you type, and paging and **Export CSV** cover exactly the filtered events.
 * **Energy readings** of Tasmota devices (power, voltage, current, power factor, energy today/yesterday/total…) on
   their panel, with units, only for the values the device reports. Old readings are marked stale, never shown as current.
 * **Schedules for Tasmota relays**, run by the server (Tasmota devices have no reliable clock): switch a relay ON or
@@ -308,8 +308,34 @@ it adds its source to that row instead of creating a second one. QoS 1 redeliver
 mask is the device's confirmed state, so a missed change is still recorded (`detected_via = heartbeat`, no source).
 Its timestamp is when the portal noticed it.
 
+### Online / offline
+
+Table `connection_events`: one row each time a device's status, as the dashboard shows it (see
+[Connectivity](#connectivity)), changes.
+
+| Entry | When | Recorded time | Detail |
+|---|---|---|---|
+| **Offline**, reason `lwt` | The broker published the device's Last Will `Offline` (its connection dropped) | When the LWT arrived | Last message from the device |
+| **Offline**, reason `timeout` | No live message within the device's window: `OFFLINE_AFTER_S` for controllers, 2.5 × TelePeriod for Tasmota | When the window ran out (last message + window) | Last message from the device |
+| **Online** | A live message arrived again | That message | How long it was offline |
+
+* The first status of a device (newly enrolled, or already known when this feature was installed) is taken silently.
+* The last recorded status is kept on the device row (`conn_status`), so a server restart neither repeats nor loses a
+  change. A change that started *and* ended while the server was down is not seen.
+* **The portal's own outage is not blamed on devices.** While the portal is disconnected from the broker, and for one
+  window after it reconnects, no device is marked offline by timeout. (A Last Will still counts at once.)
+* A Tasmota device with `TelePeriod 0` has no window: only its Last Will marks it offline.
+* Deleted devices are not watched; a re-enrolled device starts afresh.
+* History shows these entries with state **Online**/**Offline** and origin **Connection**. They have no relay, so they
+  are hidden while a relay or origin filter is set. **Show** picks all events, relay changes only, or online/offline only.
+* Server log: `device went offline` (warn: `deviceId`, `reason`, `at`, `lastSeenAt`) and `device back online` (info:
+  `deviceId`, `at`, `offlineS`).
+
 Reports: **History → Export CSV** downloads all events matching the filters (UTC times), or call
-`GET /api/history.csv?location=&device=&q=&match=word|part&origin=portal|device&from=&to=&baseline=1` (ISO dates or epoch ms).
+`GET /api/history.csv?location=&device=&q=&match=word|part&origin=portal|device&type=relay|connection&from=&to=&baseline=1`
+(ISO dates or epoch ms). Online/offline rows have `state` `ONLINE`/`OFFLINE`, empty relay and origin columns, and the
+columns `event_type` (`relay`, `online`, `offline`), `offline_reason`, `last_seen_utc` and `offline_seconds`
+(added at the end, so existing spreadsheets keep their column positions).
 
 ## Deleting a device
 
@@ -357,7 +383,7 @@ All endpoints except `/api/login` and `/api/health` need a session cookie. Error
 | `POST /api/schedules` `{devicePk, relayNo, action:"ON"\|"OFF", time:"HH:MM", days:["mon",…,"sun"], label?, enabled?}` | Admin. Tasmota devices only. `PATCH /api/schedules/:id` takes any of these fields; `DELETE /api/schedules/:id` |
 | `PATCH /api/devices/:id` `{name?, location?, relays?: [{relayNo, name}]}` | Admin. Tasmota devices only (controllers report their own). Empty string clears. |
 | `DELETE /api/devices/:id` | Admin. Offline devices only. |
-| `GET /api/history`, `GET /api/history.csv` | Query: `location` (as recorded) or `unassigned=1`, `device`, `q` (relay name/number text) with `match=word\|part` (default `word`), `relay` (number), `origin`, `from`, `to`, `baseline`, `limit`, `before` |
+| `GET /api/history`, `GET /api/history.csv` | Query: `location` (as recorded) or `unassigned=1`, `device`, `q` (relay name/number text) with `match=word\|part` (default `word`), `relay` (number), `origin`, `type` (`relay` or `connection`), `from`, `to`, `baseline`, `limit`, `before` (the previous page's `nextBefore`) |
 | `GET /api/history/options` | Devices, locations and relay names found in the history (for the filter menus) |
 | `GET /api/stream` | Server-Sent Events: `device`, `device-removed`, `relay-event`, `mqtt` |
 | `POST /api/account/password` `{current,next}` | Own password |
@@ -379,6 +405,7 @@ All endpoints except `/api/login` and `/api/health` need a session cookie. Error
 | `src/auth.ts` | Users, password hashing, sessions |
 | `src/mqttService.ts` | Broker connection |
 | `src/timeSync.ts` | Server time broadcast |
+| `src/connectionLog.ts` | Records devices going offline / back online in the history |
 | `src/http/app.ts` | Fastify routes, security headers, SSE |
 | `migrations/*.sql` | Schema, applied in order and tracked in `schema_migrations` |
 | `public/` | Browser UI: plain HTML/CSS/JS, no CDN, works on an isolated LAN |

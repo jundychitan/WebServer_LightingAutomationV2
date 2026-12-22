@@ -12,6 +12,7 @@ import { TimeBroadcaster } from './timeSync.js';
 import { TasmotaQueries } from './tasmotaQueries.js';
 import { Scheduler, ScheduleStore } from './schedules.js';
 import { buildApp, startConnectivityWatcher } from './http/app.js';
+import { ConnectionLog } from './connectionLog.js';
 
 const cfg = loadConfig();
 const log = pino({ level: cfg.logLevel });
@@ -27,6 +28,7 @@ const auth = new AuthService(db, cfg.sessionTtlMs, log);
 // Assigned right after the MQTT service exists (they reference each other).
 let timeSync: TimeBroadcaster | null = null;
 let tasmota: TasmotaQueries | null = null;
+const connectionLog = new ConnectionLog(db, history, bus, log, cfg.offlineAfterMs);
 const ingest = new Ingestor(db, devices, history, bus, log, {
   commandMatchWindowMs: cfg.commandMatchWindowMs,
   onTasmotaSeen: (deviceId) => tasmota?.seen(deviceId),
@@ -39,6 +41,7 @@ const mqtt = new MqttService(
   },
   log,
   (connected) => {
+    connectionLog.brokerStatus(connected);
     bus.emit({ type: 'mqtt', connected });
     if (connected) {
       timeSync?.onBrokerConnected();
@@ -67,6 +70,7 @@ const app = await buildApp({
 timeSync.start();
 mqtt.start();
 scheduler.start();
+connectionLog.start();
 const stopWatcher = startConnectivityWatcher(devices, bus);
 const purge = setInterval(() => auth.purgeExpiredSessions(), 60 * 60_000);
 
@@ -78,6 +82,7 @@ async function shutdown(signal: string) {
   timeSync?.stop();
   tasmota?.stop();
   scheduler.stop();
+  connectionLog.stop();
   clearInterval(purge);
   await app.close();
   await mqtt.stop();

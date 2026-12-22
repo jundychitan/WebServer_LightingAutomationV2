@@ -72,6 +72,16 @@ function toast(msg, kind = '') {
 function fmtTime(ms) {
   return ms ? new Date(ms).toLocaleString() : '—';
 }
+/** "45 s", "12 min", "3 h 5 min", "2 d 4 h". */
+function fmtDuration(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s} s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m} min`;
+  const hrs = Math.floor(m / 60);
+  if (hrs < 24) return m % 60 ? `${hrs} h ${m % 60} min` : `${hrs} h`;
+  return hrs % 24 ? `${Math.floor(hrs / 24)} d ${hrs % 24} h` : `${Math.floor(hrs / 24)} d`;
+}
 function fmtAgo(ms) {
   if (!ms) return 'never';
   const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
@@ -155,6 +165,8 @@ function openStream() {
     } else if (e.type === 'device-removed') {
       state.devices.delete(e.id);
       renderDiagram();
+    } else if (e.type === 'history-event') {
+      onLiveHistoryEvent(e.event);
     } else if (e.type === 'relay-event') {
       onLiveHistoryEvent(e.event);
       if (schedulesVisible()) soon('sched-reload', loadSchedules, 800); // a device may have confirmed a scheduled run
@@ -1081,6 +1093,7 @@ function historyParams() {
   if (loc.unassigned) p.set('unassigned', '1');
   if (hf.device) p.set('device', hf.device);
   if (hf.relay.trim()) { p.set('q', hf.relay.trim()); p.set('match', hf.match); }
+  if (f.get('type')) p.set('type', f.get('type'));
   if (f.get('origin')) p.set('origin', f.get('origin'));
   for (const k of ['from', 'to']) if (f.get(k)) p.set(k, new Date(f.get(k)).toISOString());
   if (f.get('baseline')) p.set('baseline', '1');
@@ -1097,7 +1110,30 @@ function relayCell(e) {
   return td;
 }
 
+/** A device going offline or coming back online. */
+function connectionRow(e) {
+  const offline = e.state === 'OFFLINE';
+  let detail;
+  if (offline) {
+    detail = e.reason === 'lwt'
+      ? 'Connection lost (the broker reported it, Last Will)'
+      : 'No messages within its reporting window';
+    if (e.lastSeenAt) detail += ` · last message ${fmtTime(e.lastSeenAt)}`;
+  } else {
+    detail = e.offlineMs !== null ? `Back after ${fmtDuration(e.offlineMs)} offline` : 'Back online';
+  }
+  return h('tr', { class: 'conn-row' },
+    h('td', { text: fmtTime(e.occurredAt) }),
+    h('td', { text: e.location || '—' }),
+    h('td', {}, e.panelName, e.deviceDeleted ? h('span', { class: 'tag', text: ' deleted' }) : null),
+    h('td', { class: 'muted', text: '—' }),
+    h('td', {}, h('span', { class: `state ${offline ? 'offline' : 'online'}`, text: offline ? 'Offline' : 'Online' })),
+    h('td', { text: 'Connection' }),
+    h('td', { class: 'muted', text: detail }));
+}
+
 function historyRow(e) {
+  if (e.kind === 'connection') return connectionRow(e);
   const detail = [];
   if (e.origin === 'portal') detail.push(`by ${e.username ?? 'a deleted user'} via portal`);
   if (e.deviceSource) detail.push(SOURCE_LABEL[e.deviceSource] ?? e.deviceSource);
@@ -1144,13 +1180,23 @@ function onLiveHistoryEvent(e) {
     o.devices.push({ id: e.devicePk, deviceId: e.deviceId, panelName: e.panelName, deleted: e.deviceDeleted });
   }
   const loc = e.location?.trim() || null;
+  if (e.kind === 'connection') {
+    // Online/offline entries have no relay: they show unless a relay, origin or "Relay changes" filter is set.
+    histFinder.refresh();
+    const f = new FormData($('#history-form'));
+    if (f.get('origin') || f.get('from') || f.get('to') || f.get('type') === 'relay') return;
+    if (histFinder.filter.relay.trim() || !histFinder.matches(e.location, String(e.devicePk), 0, null)) return;
+    $('#history-body').prepend(historyRow(e));
+    $('#history-empty').hidden = true;
+    return;
+  }
   if (!o.relays.some((r) => r.device === e.devicePk && r.location === loc && r.relayNo === e.relayNo && r.relayName === e.relayName)) {
     o.relays.push({ device: e.devicePk, location: loc, relayNo: e.relayNo, relayName: e.relayName });
   }
   histFinder.refresh();
   // Prepend it only when it passes the current filters; date and origin filters wait for Apply.
   const f = new FormData($('#history-form'));
-  if (f.get('origin') || f.get('from') || f.get('to')) return;
+  if (f.get('origin') || f.get('from') || f.get('to') || f.get('type') === 'connection') return;
   if (e.baseline && !f.get('baseline')) return;
   if (!histFinder.matches(e.location, String(e.devicePk), e.relayNo, e.relayName)) return;
   $('#history-body').prepend(historyRow(e));

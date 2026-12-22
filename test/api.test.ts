@@ -198,7 +198,7 @@ describe('history', () => {
     const csv = await app.inject({ url: `/api/history.csv?relay=1`, headers: { cookie } });
     expect(csv.headers['content-type']).toContain('text/csv');
     const lines = csv.body.trim().split('\r\n');
-    expect(lines[0]).toBe('event_id,time_utc,location,panel,device_id,relay,relay_name,state,origin,device_source,user,detected_via,initial_state,device_time');
+    expect(lines[0]).toBe('event_id,time_utc,location,panel,device_id,relay,relay_name,state,origin,device_source,user,detected_via,initial_state,device_time,event_type,offline_reason,last_seen_utc,offline_seconds');
     expect(lines).toHaveLength(6);
     expect(lines[1]).toContain(',Basement,Panel A,relay-a1b2c3,1,Light 1,ON,device,schedule,');
   });
