@@ -205,6 +205,22 @@
 
   <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
 
+  <dialog id="edit-device" aria-labelledby="edit-title">
+    <form method="dialog" class="edit-form">
+      <h2 id="edit-title"></h2>
+      <p class="muted">MQTT topic <code id="edit-topic"></code>. Tasmota does not report a location, so it is set here.</p>
+      <label for="edit-name">Panel name</label>
+      <input id="edit-name" maxlength="64" autocomplete="off">
+      <label for="edit-location">Location</label>
+      <input id="edit-location" maxlength="64" list="edit-locations" autocomplete="off">
+      <datalist id="edit-locations"></datalist>
+      <p id="edit-error" class="error" role="alert"></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn" id="edit-cancel">Cancel</button>
+        <button value="ok" class="btn primary">Save</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="confirm" aria-labelledby="confirm-title">
     <form method="dialog">
       <h2 id="confirm-title"></h2>

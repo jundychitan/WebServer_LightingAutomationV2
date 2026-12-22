@@ -171,6 +171,16 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return reply.code(202).send({ ok: true, commandId: r.commandId });
   });
 
+  // Tasmota devices only: they report no location, and the panel name defaults to their MQTT topic.
+  app.patch('/api/devices/:id', { preHandler: requireAdmin }, async (req) => {
+    const { id } = idParam.parse(req.params);
+    const text = z.string().max(64, 'At most 64 characters')
+      .refine((v) => !/[\u0000-\u001f\u007f]/.test(v), 'Control characters are not allowed').nullable();
+    const body = z.object({ name: text.optional(), location: text.optional() }).strict().parse(req.body);
+    commands.updateDevice(id, body, actor(req));
+    return { device: devices.get(id) };
+  });
+
   app.post('/api/devices/:id/refresh', { preHandler: requireUser }, async (req, reply) => {
     const { id } = idParam.parse(req.params);
     await commands.requestState(id);
@@ -289,7 +299,9 @@ export function startConnectivityWatcher(devices: DeviceStore, bus: Bus, interva
   const tick = () => {
     const now = Date.now();
     for (const d of devices.list(now)) {
-      const s = d.connectivity.status;
+      // Connectivity, and whether the meter readings went stale (a Tasmota device can stay online while
+      // its SENSOR messages stop), are pushed to the browsers when they change.
+      const s = `${d.connectivity.status}|${d.meter?.stale ?? ''}`;
       if (last.has(d.id) && last.get(d.id) !== s) bus.emit({ type: 'device', device: d });
       last.set(d.id, s);
     }

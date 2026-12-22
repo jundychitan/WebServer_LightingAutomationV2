@@ -1,5 +1,6 @@
 // Lighting Automation Portal: browser client (no build step, no external resources).
 import { matchRanges, relayLabel, relayMatches } from './relay-match.js';
+import { METER_FIELDS, METER_ORDER, formatReading } from './meter.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -216,7 +217,7 @@ function contactSymbol() {
   return { svg, blade };
 }
 
-const panelSig = (d) => `${d.location ?? ''}|${d.relays.map((r) => r.relayNo).join(',')}|${state.user?.role}`;
+const panelSig = (d) => `${d.kind}|${d.location ?? ''}|${d.relays.map((r) => r.relayNo).join(',')}|${state.user?.role}`;
 const locationName = (d) => d.location?.trim() || 'Unassigned location';
 
 function renderDiagram() {
@@ -263,11 +264,17 @@ function buildPanel(d) {
   const web = h('a', { class: 'btn small', target: '_blank', rel: 'noopener noreferrer', text: 'Device web UI ↗' });
   actions.append(web, refresh);
   let del = null;
+  if (state.user?.role === 'admin' && d.kind === 'tasmota') {
+    // Tasmota reports no location, so an admin names the panel and places it (controllers report both).
+    actions.append(h('button', { class: 'btn small', type: 'button', text: 'Edit…', title: 'Panel name and location', onclick: () => editDevice(d.id) }));
+  }
   if (state.user?.role === 'admin') {
     del = h('button', { class: 'btn small danger', type: 'button', text: 'Delete…', onclick: () => confirmDelete(d.id) });
     actions.append(del);
   }
   const staleNote = h('p', { class: 'stale-note' });
+  // Energy readings (Tasmota power-monitoring devices): shown only once the device has sent some.
+  const meter = d.kind === 'tasmota' ? h('section', { class: 'meter', 'aria-label': `Energy readings of ${d.panelName}`, hidden: true }) : null;
   const list = h('ul', { class: 'relays', 'aria-label': `Relays of ${d.panelName}` });
   const relays = new Map();
   for (const r of d.relays) {
@@ -286,9 +293,10 @@ function buildPanel(d) {
       h('div', { class: 'panel-title' }, h('h3', { id: titleId }), statusPill),
       meta, boards, actions),
     staleNote,
+    meter,
     list);
   const wrap = h('div', { class: 'panel-wrap', 'data-device': d.id }, panelEl);
-  const p = { el: wrap, panelEl, sig: panelSig(d), statusPill, meta, boards, staleNote, del, refresh, web, relays, title: $(`#${titleId}`, panelEl) };
+  const p = { el: wrap, panelEl, sig: panelSig(d), statusPill, meta, boards, staleNote, meter, del, refresh, web, relays, title: $(`#${titleId}`, panelEl) };
   state.panels.set(d.id, p);
   updatePanel(d, p);
   return wrap;
@@ -302,7 +310,9 @@ function updatePanel(d, p) {
   p.statusPill.textContent = online ? 'Online' : 'Offline';
   p.statusPill.title = online ? 'Device is reporting' : offlineReason[d.connectivity.reason] ?? 'Offline';
   p.meta.replaceChildren(
-    h('span', { text: `ID ${d.deviceId}` }),
+    d.kind === 'tasmota'
+      ? h('span', { class: 'kind', text: `Tasmota${d.fw ? ` ${d.fw}` : ''}${d.model ? ` · ${d.model}` : ''}` }) : null,
+    h('span', { text: `${d.kind === 'tasmota' ? 'Topic' : 'ID'} ${d.deviceId}` }),
     d.ip ? h('span', { text: `IP ${d.ip}` }) : null,
     d.rssi !== null ? h('span', { text: `RSSI ${d.rssi} dBm` }) : null,
     h('span', { text: `Last seen ${fmtAgo(d.lastSeenAt)}` }),
@@ -312,7 +322,9 @@ function updatePanel(d, p) {
     const up = d.modulesOnline?.[i] !== false;
     return h('span', { class: `board${up ? '' : ' down'}`, text: `Board ${i + 1} ${up ? 'OK' : 'not responding'}` });
   }).filter(Boolean));
-  p.staleNote.textContent = online ? '' : `${offlineReason[d.connectivity.reason] ?? 'Offline'}. Relay states shown are the last known.`;
+  p.staleNote.textContent = online ? ''
+    : `${offlineReason[d.connectivity.reason] ?? 'Offline'}. Relay states${d.meter ? ' and readings' : ''} shown are the last known.`;
+  if (p.meter) renderMeter(p.meter, d);
   p.staleNote.hidden = online;
   p.refresh.disabled = !online;
   // The controller serves its own configuration pages on its LAN address (taken from its heartbeat).
@@ -540,6 +552,59 @@ function applySearch() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Energy readings (Tasmota "ENERGY"): only the fields the device sent, with their units. Old readings
+// (older than the device's reporting window, or from a device now offline) are marked stale and dimmed,
+// never shown as current.
+function renderMeter(el, d) {
+  const m = d.meter;
+  const keys = m ? METER_ORDER.filter((k) => typeof m.readings[k] === 'number') : [];
+  el.hidden = keys.length === 0;
+  if (el.hidden) { el.replaceChildren(); return; }
+  el.classList.toggle('stale', m.stale);
+  const when = m.stale
+    ? `Stale: last reading ${fmtAgo(m.receivedAt)}${d.connectivity.status === 'online' ? '' : ' (device offline)'}`
+    : `Updated ${fmtAgo(m.receivedAt)}`;
+  el.replaceChildren(
+    h('div', { class: 'meter-head' },
+      h('h4', { text: 'Energy' }),
+      h('span', { class: m.stale ? 'tag stale-tag' : 'muted', text: when, title: m.deviceTime ? `Device time ${m.deviceTime}` : null })),
+    h('dl', { class: 'readings' }, keys.map((k) => h('div', {
+      title: k === 'Total' && m.totalStartTime ? `Counting since ${m.totalStartTime}` : null,
+    }, h('dt', { text: METER_FIELDS[k][0] }), h('dd', { text: formatReading(k, m.readings[k]) })))),
+  );
+}
+
+// Panel name and location of a Tasmota device (admins).
+function editDevice(id) {
+  const d = state.devices.get(id);
+  if (!d) return;
+  const dlg = $('#edit-device');
+  $('#edit-title').textContent = `Edit ${d.panelName}`;
+  $('#edit-topic').textContent = d.deviceId;
+  $('#edit-name').value = d.name ?? '';
+  $('#edit-name').placeholder = d.deviceId;
+  $('#edit-location').value = d.location ?? '';
+  $('#edit-locations').replaceChildren(...[...new Set([...state.devices.values()].map((x) => x.location?.trim()).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b)).map((l) => h('option', { value: l })));
+  $('#edit-error').textContent = '';
+  dlg.returnValue = '';
+  dlg.showModal();
+  const form = $('form', dlg);
+  $('#edit-cancel').onclick = () => dlg.close();
+  form.onsubmit = async (e) => {
+    e.preventDefault(); // Save (also by pressing Enter)
+    try {
+      const r = await api('PATCH', `/api/devices/${id}`, { name: $('#edit-name').value, location: $('#edit-location').value });
+      if (r.device) upsertDevice(r.device);
+      dlg.close('ok');
+      toast('Saved', 'ok');
+    } catch (err) {
+      $('#edit-error').textContent = err.message;
+    }
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
 // Delete device
 function confirmDelete(id) {
   const d = state.devices.get(id);
@@ -634,7 +699,7 @@ function historyRow(e) {
   const detail = [];
   if (e.origin === 'portal') detail.push(`by ${e.username ?? 'a deleted user'} via portal`);
   if (e.deviceSource) detail.push(SOURCE_LABEL[e.deviceSource] ?? e.deviceSource);
-  else detail.push(`source not reported (seen in ${e.detectedVia === 'heartbeat' ? 'heartbeat' : 'state message'})`);
+  else detail.push(`source not reported (seen in ${e.detectedVia === 'heartbeat' ? 'periodic status' : 'state message'})`);
   if (e.deviceTime) detail.push(`device clock ${e.deviceTime}`);
   return h('tr', {},
     h('td', { text: fmtTime(e.occurredAt) }),

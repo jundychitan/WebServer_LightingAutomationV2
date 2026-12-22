@@ -16,6 +16,7 @@
     "migrate": "tsx src/cli/migrate.ts",
     "user:add": "tsx src/cli/user-add.ts",
     "sim": "tsx tools/sim-device.ts",
+    "sim:tasmota": "tsx tools/sim-tasmota.ts",
     "broker": "tsx tools/dev-broker.ts",
     "backup": "tsx src/cli/backup.ts"
   },

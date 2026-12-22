@@ -265,3 +265,18 @@ dialog::backdrop { background: #0008; }
 .theme-pick { display: inline-flex; align-items: center; gap: .35rem; font-size: .875rem; }
 .theme-pick select { min-height: 1.9rem; padding: .1rem .4rem; font-size: .875rem; width: auto; }
 .login .theme-pick { position: fixed; top: .75rem; right: .75rem; }
+
+/* Energy readings (Tasmota) */
+.meter { padding: .45rem .75rem .55rem; border-top: 1px solid var(--line); }
+.meter-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .2rem .75rem; font-size: .8rem; }
+.meter-head h4 { margin: 0; font-size: .85rem; }
+.readings { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: .35rem .75rem; margin: .4rem 0 0; }
+.readings div { min-width: 0; }
+.readings dt { font-size: .72rem; color: var(--muted); }
+.readings dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.meter.stale .readings dd { color: var(--muted); font-weight: 400; }
+.stale-tag { color: var(--warn); background: var(--warn-bg); border: 1px solid currentColor; border-radius: 4px; padding: 0 .35rem; }
+.panel-meta .kind { font-weight: 600; color: var(--text); }
+.edit-form { display: grid; gap: .3rem; min-width: min(420px, 80vw); }
+.edit-form h2 { margin: 0 0 .25rem; }
+#edit-error:empty { display: none; }
