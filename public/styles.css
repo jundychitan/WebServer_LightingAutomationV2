@@ -182,6 +182,8 @@ main:focus { outline: none; }
 .panel-head { padding: .6rem .75rem; display: grid; gap: .3rem; background: var(--surface); border-bottom: 1px solid var(--line); }
 .panel-title { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
 .panel-title h3 { margin: 0; font-size: 1.05rem; }
+.panel-title .status { display: inline-flex; align-items: center; gap: .5rem; white-space: nowrap; }
+.panel-title .last-seen { color: var(--muted); font-size: .8rem; }
 .panel-meta { font-size: .8rem; color: var(--muted); display: flex; flex-wrap: wrap; gap: .2rem .8rem; }
 .panel-actions { display: flex; gap: .4rem; flex-wrap: wrap; }
 .panel-actions a.btn { text-decoration: none; }

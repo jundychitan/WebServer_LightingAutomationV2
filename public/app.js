@@ -282,6 +282,7 @@ function renderDiagram() {
 function buildPanel(d) {
   const titleId = `panel-${d.id}`;
   const statusPill = h('span', { class: 'pill' });
+  const seen = h('span', { class: 'last-seen' });
   const meta = h('div', { class: 'panel-meta' });
   const boards = h('div', { class: 'boards', 'aria-label': 'Relay boards' });
   const actions = h('div', { class: 'panel-actions' });
@@ -335,7 +336,7 @@ function buildPanel(d) {
   }
   const panelEl = h('article', { class: 'panel', 'aria-labelledby': titleId },
     h('div', { class: 'panel-head' },
-      h('div', { class: 'panel-title' }, h('h3', { id: titleId }), statusPill),
+      h('div', { class: 'panel-title' }, h('h3', { id: titleId }), h('span', { class: 'status' }, statusPill, seen)),
       meta, boards, actions),
     staleNote,
     meter,
@@ -343,7 +344,7 @@ function buildPanel(d) {
     // Relay pages (shown when the panel lists more relays than the smallest page size).
     h('div', { class: 'pager', hidden: true }));
   const wrap = h('div', { class: 'panel-wrap', 'data-device': d.id }, panelEl);
-  const p = { el: wrap, panelEl, pager: $('.pager', panelEl), sig: panelSig(d), statusPill, meta, boards, staleNote, meter, meterBtn, del, refresh, web, sched, relays, title: $(`#${titleId}`, panelEl) };
+  const p = { el: wrap, panelEl, pager: $('.pager', panelEl), sig: panelSig(d), statusPill, seen, meta, boards, staleNote, meter, meterBtn, del, refresh, web, sched, relays, title: $(`#${titleId}`, panelEl) };
   state.panels.set(d.id, p);
   updatePanel(d, p);
   return wrap;
@@ -356,6 +357,8 @@ function updatePanel(d, p) {
   p.statusPill.className = `pill ${online ? 'ok' : 'bad'}`;
   p.statusPill.textContent = online ? 'Online' : 'Offline';
   p.statusPill.title = online ? 'Device is reporting' : offlineReason[d.connectivity.reason] ?? 'Offline';
+  p.seen.textContent = `Last seen ${fmtAgo(d.lastSeenAt)}`;
+  p.seen.title = d.lastSeenAt ? `Last message ${fmtTime(d.lastSeenAt)}` : 'No message received yet';
   // Filtered: replaceChildren() would show a null (field not reported yet) as the text "null".
   p.meta.replaceChildren(...[
     d.kind === 'tasmota'
@@ -363,7 +366,6 @@ function updatePanel(d, p) {
     h('span', { text: `${d.kind === 'tasmota' ? 'Topic' : 'ID'} ${d.deviceId}` }),
     // No IP address here: the Device web UI button opens it (its hover text shows the address).
     d.rssi !== null ? h('span', { text: `RSSI ${d.rssi} dBm` }) : null,
-    h('span', { text: `Last seen ${fmtAgo(d.lastSeenAt)}` }),
   ].filter(Boolean));
   p.boards.replaceChildren(...(d.modulesEnabled ?? []).map((en, i) => {
     if (!en) return null;
