@@ -361,7 +361,7 @@ function updatePanel(d, p) {
     d.kind === 'tasmota'
       ? h('span', { class: 'kind', text: `Tasmota${d.fw ? ` ${d.fw}` : ''}${d.model ? ` · ${d.model}` : ''}` }) : null,
     h('span', { text: `${d.kind === 'tasmota' ? 'Topic' : 'ID'} ${d.deviceId}` }),
-    d.ip ? h('span', { text: `IP ${d.ip}` }) : null,
+    // No IP address here: the Device web UI button opens it (its hover text shows the address).
     d.rssi !== null ? h('span', { text: `RSSI ${d.rssi} dBm` }) : null,
     h('span', { text: `Last seen ${fmtAgo(d.lastSeenAt)}` }),
   ].filter(Boolean));
