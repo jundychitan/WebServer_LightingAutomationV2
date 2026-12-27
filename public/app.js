@@ -38,6 +38,7 @@ const state = {
   schedFilter: sessionStorage.getItem('schedFilter') || '',
   serverClock: null, // { timeZone, utcOffset, skew: server minus browser clock (ms), syncedAt }
   relayPage: new Map(), // device id -> current page of its relay list (1-based)
+  meterOpen: new Set(), // device ids whose energy readings are shown (hidden until the button is pressed)
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -297,6 +298,16 @@ function buildPanel(d) {
     onclick: () => setSchedFilter(String(d.id)),
   }) : null;
   if (sched) actions.append(sched);
+  // Energy readings stay hidden until asked for; the button appears once the device has sent some.
+  const meterBtn = d.kind === 'tasmota' ? h('button', {
+    class: 'btn small', type: 'button', hidden: true, 'aria-controls': `meter-${d.id}`,
+    onclick: () => {
+      if (state.meterOpen.has(d.id)) state.meterOpen.delete(d.id); else state.meterOpen.add(d.id);
+      const dev = state.devices.get(d.id);
+      if (dev) renderMeter(p, dev);
+    },
+  }) : null;
+  if (meterBtn) actions.append(meterBtn);
   let del = null;
   if (state.user?.role === 'admin' && d.kind === 'tasmota') {
     // Tasmota reports no location, so an admin names the panel and places it (controllers report both).
@@ -307,8 +318,8 @@ function buildPanel(d) {
     actions.append(del);
   }
   const staleNote = h('p', { class: 'stale-note' });
-  // Energy readings (Tasmota power-monitoring devices): shown only once the device has sent some.
-  const meter = d.kind === 'tasmota' ? h('section', { class: 'meter', 'aria-label': `Energy readings of ${d.panelName}`, hidden: true }) : null;
+  // Energy readings (Tasmota power-monitoring devices): shown with the Energy button once the device has sent some.
+  const meter = d.kind === 'tasmota' ? h('section', { class: 'meter', id: `meter-${d.id}`, 'aria-label': `Energy readings of ${d.panelName}`, hidden: true }) : null;
   const list = h('ul', { class: 'relays', 'aria-label': `Relays of ${d.panelName}` });
   const relays = new Map();
   for (const r of d.relays) {
@@ -332,7 +343,7 @@ function buildPanel(d) {
     // Relay pages (shown when the panel lists more relays than the smallest page size).
     h('div', { class: 'pager', hidden: true }));
   const wrap = h('div', { class: 'panel-wrap', 'data-device': d.id }, panelEl);
-  const p = { el: wrap, panelEl, pager: $('.pager', panelEl), sig: panelSig(d), statusPill, meta, boards, staleNote, meter, del, refresh, web, sched, relays, title: $(`#${titleId}`, panelEl) };
+  const p = { el: wrap, panelEl, pager: $('.pager', panelEl), sig: panelSig(d), statusPill, meta, boards, staleNote, meter, meterBtn, del, refresh, web, sched, relays, title: $(`#${titleId}`, panelEl) };
   state.panels.set(d.id, p);
   updatePanel(d, p);
   return wrap;
@@ -361,7 +372,7 @@ function updatePanel(d, p) {
   }).filter(Boolean));
   p.staleNote.textContent = online ? ''
     : `${offlineReason[d.connectivity.reason] ?? 'Offline'}. Relay states${d.meter ? ' and readings' : ''} shown are the last known.`;
-  if (p.meter) renderMeter(p.meter, d);
+  if (p.meter) renderMeter(p, d);
   if (p.sched) updateSchedLink(p.sched, d);
   p.staleNote.hidden = online;
   p.refresh.disabled = !online;
@@ -673,10 +684,17 @@ function applySearch() {
 // Energy readings (Tasmota "ENERGY"): only the fields the device sent, with their units. Old readings
 // (older than the device's reporting window, or from a device now offline) are marked stale and dimmed,
 // never shown as current.
-function renderMeter(el, d) {
+function renderMeter(p, d) {
+  const el = p.meter;
   const m = d.meter;
   const keys = m ? METER_ORDER.filter((k) => typeof m.readings[k] === 'number') : [];
-  el.hidden = keys.length === 0;
+  const open = state.meterOpen.has(d.id);
+  const btn = p.meterBtn;
+  btn.hidden = keys.length === 0;
+  btn.textContent = open ? 'Hide energy' : 'Energy';
+  btn.setAttribute('aria-expanded', String(open && keys.length > 0));
+  btn.title = open ? 'Hide the energy readings' : 'Show the energy readings (power, voltage, current, energy)';
+  el.hidden = keys.length === 0 || !open;
   if (el.hidden) { el.replaceChildren(); return; }
   el.classList.toggle('stale', m.stale);
   const when = m.stale

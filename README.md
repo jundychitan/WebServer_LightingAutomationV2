@@ -23,7 +23,7 @@ It talks to the controllers only over MQTT, exactly as that firmware documents i
 * **Device web UI:** each panel has a **Device web UI ↗** link to the controller's own configuration pages at `http://<ip>/`, using the IP address from its last heartbeat. The link is hidden while the device reports no IP. It opens from a browser that can reach the controller's network, and the controller asks for its own login.
 * **History:** every relay state change, with device, relay, state, time and origin (portal vs device), and every time a device **goes offline or comes back online** (with the reason and how long it was offline). It uses the same **Location → Device → Relay** finder and **Match** setting as the dashboard, plus **Show** (all events, relay changes, or online/offline), origin, date range and initial-state filters. The menus list what has been recorded, including deleted devices and earlier names and locations; Location is the one recorded with each event. Results update as you type, and paging and **Export CSV** cover exactly the filtered events.
 * **Energy readings** of Tasmota devices (power, voltage, current, power factor, energy today/yesterday/total…) on
-  their panel, with units, only for the values the device reports. Old readings are marked stale, never shown as current.
+  their panel, behind an **Energy** button, with units, only for the values the device reports. Old readings are marked stale, never shown as current.
 * **Schedules for Tasmota relays**, run by the server (Tasmota devices have no reliable clock): switch a relay ON or
   OFF at a time on chosen weekdays, with the last result of each schedule (see [Schedules](#schedules-tasmota)).
 * **Device deletion** for controllers that were removed. History is kept.
@@ -206,7 +206,9 @@ online/offline (readings are shown as stale).
   "Relay 1", "Relay 2"… (clearing a name goes back to that). Relay names are used on the dashboard, in search,
   on the Schedules page and for History events recorded from then on; earlier History events keep the name they had.
   The names are stored in the portal only, not on the device, and device messages never overwrite them.
-* **Energy readings** shown (only those present in the latest SENSOR message): Active power (W), Voltage (V),
+* **Energy readings** are hidden until you press **Energy** on the panel (**Hide energy** closes them again). The button
+  appears once the device has sent readings. The choice is kept while the page is open, and resets to hidden on reload.
+  The readings shown (only those present in the latest SENSOR message): Active power (W), Voltage (V),
   Current (A), Power factor, Apparent power (VA), Reactive power (var), Energy today / yesterday / total (kWh), and
   Energy since last report (Wh). Hovering *Energy total* shows when counting started (`TotalStartTime`).
   Only the latest readings are kept (no meter history). Readings in a **retained** SENSOR message are not
